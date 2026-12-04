@@ -1,0 +1,272 @@
+/* 앱 셸: 헤더/하단 탭/저장 상태 표시 + 홈·설정 탭. 새 기능 탭은 DM.registerTab 으로 추가한다. */
+(function (DM) {
+  'use strict';
+  var h = DM.h, S = DM.store, ui = DM.ui, active = 'home';
+  var PRESETS = [
+    { id: 'std', label: '표준 (장변 1920px · 권장)', v: { photoMaxEdge: 1920, photoQuality: 0.82 } },
+    { id: 'hi', label: '고화질 (장변 2560px)', v: { photoMaxEdge: 2560, photoQuality: 0.88 } },
+    { id: 'lo', label: '절약 (장변 1280px)', v: { photoMaxEdge: 1280, photoQuality: 0.75 } },
+  ];
+
+  // 아이폰·아이패드 사파리에서 '홈 화면에 추가' 하지 않고 브라우저 탭으로 열었는지
+  function iosBrowserTab() {
+    var C = window.Capacitor;
+    if (C && C.isNativePlatform && C.isNativePlatform()) return false;
+    var ua = navigator.userAgent || '', ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var standalone = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+    return ios && !standalone;
+  }
+
+  /* ---------- 홈 ---------- */
+  function renderHome(el) {
+    el.textContent = '';
+    var wrap = h('div', { class: 'home' });
+    el.appendChild(wrap);
+    S.listProjects().then(function (ps) {
+      if (iosBrowserTab()) wrap.appendChild(h('div', { class: 'ios-hint' },
+        h('b', null, '아이폰: 홈 화면에 추가해서 쓰세요. '),
+        '사파리 아래쪽 공유 버튼(□↑) → \'홈 화면에 추가\'. 그러면 전체 화면으로 열리고 인터넷 없이도 열리며, 사파리가 오래 안 쓴 사이트 데이터를 지우는 대상에서도 빠집니다. 조사 데이터는 이 아이폰 안에만 저장됩니다.'));
+      wrap.appendChild(h('div', { class: 'toolbar' },
+        h('button', { class: 'btn primary', onclick: ui.guard(function () {
+          return ui.prompt('새 프로젝트', '', '현장명 (예: OO빌딩 정밀안전점검)').then(function (n) {
+            if (n != null && n.trim()) return S.createProject(n.trim()).then(function () { go('sheet'); });
+          });
+        }) }, '+ 새 프로젝트')));
+      if (!ps.length) { wrap.appendChild(h('div', { class: 'empty' }, h('p', null, '프로젝트가 없습니다.'), h('p', { class: 'sub' }, '[+ 새 프로젝트]로 현장을 만드세요.'))); return; }
+      wrap.appendChild(h('div', { class: 'plist' }, ps.map(function (p) {
+        var cur = S.project && S.project.id === p.id;
+        return h('div', { class: 'pcard' + (cur ? ' cur' : '') },
+          h('div', { class: 'pinfo' }, h('b', null, p.name), h('div', { class: 'sub' }, '결함 ' + p.defectCount + '건 · 장비조사 ' + (p.equipCount || 0) + '건 · 층 ' + p.floors.join(', ') + ' · ' + new Date(p.updatedAt).toLocaleString('ko-KR'))),
+          h('div', { class: 'pact' },
+            h('button', { class: 'btn ' + (cur ? '' : 'primary'), onclick: ui.guard(function () { return (cur ? Promise.resolve() : S.openProject(p.id)).then(function () { go('sheet'); }); }) }, cur ? '이어서 작업' : '열기'),
+            h('button', { class: 'btn danger small', onclick: ui.guard(function () {
+              return ui.confirm('"' + p.name + '" 프로젝트와 사진을 모두 삭제할까요? 되돌릴 수 없습니다.', '삭제', true).then(function (ok) { if (ok) return S.deleteProject(p.id); });
+            }) }, '삭제')));
+      })));
+    }).catch(function (e) { ui.toast(DM.describeError(e), 5000); });
+  }
+
+  /* ---------- 설정 ---------- */
+  function renderSettings(el) {
+    el.textContent = '';
+    var box = h('div', { class: 'settings' });
+    el.appendChild(box);
+    var cur = PRESETS.filter(function (p) { return p.v.photoMaxEdge === S.settings.photoMaxEdge; })[0] || PRESETS[0];
+    box.appendChild(h('section', { class: 'card' }, h('h3', null, '사진 저장 품질'),
+      h('p', { class: 'sub' }, '촬영·선택한 사진은 이 설정으로 줄여서 저장합니다. 이미 저장된 사진은 바뀌지 않습니다.'),
+      h('select', { class: 'inp', value: cur.id, onchange: ui.guard(function (e) {
+        var p = PRESETS.filter(function (x) { return x.id === e.target.value; })[0]; return S.saveSettings(p.v).then(function () { ui.toast('적용했습니다.'); });
+      }) }, PRESETS.map(function (p) { return h('option', { value: p.id }, p.label); }))));
+
+    var PLAN_RES = [
+      { v: 6144, label: '고화질 (장변 6144px · 권장)' },
+      { v: 4096, label: '표준 (장변 4096px · 저사양 폰)' },
+    ];
+    box.appendChild(h('section', { class: 'card' }, h('h3', null, '도면 해상도'),
+      h('p', { class: 'sub' }, 'PDF·이미지 도면을 이 크기로 변환해 저장합니다. 높을수록 확대 시 선명하지만 용량과 메모리를 더 씁니다. 이미 불러온 도면은 바뀌지 않습니다.'),
+      h('select', { class: 'inp', value: String(S.settings.planMaxEdge === 4096 ? 4096 : 6144), onchange: ui.guard(function (e) {
+        return S.saveSettings({ planMaxEdge: Number(e.target.value) }).then(function () { ui.toast('적용했습니다.'); });
+      }) }, PLAN_RES.map(function (o) { return h('option', { value: String(o.v) }, o.label); }))));
+
+    var MARK = [{ v: 's', label: '작게 (도면 장변의 0.8%)' }, { v: 'm', label: '보통 (1.2% · 권장)' }, { v: 'l', label: '크게 (1.8%)' }];
+    box.appendChild(h('section', { class: 'card' }, h('h3', null, '위치도 마킹 크기'),
+      h('p', { class: 'sub' }, 'CAD처럼 도면 크기에 비례합니다. 바꾸면 모든 도면의 마킹 크기가 함께 바뀝니다. (번호 원 자동 배치도 이 크기를 기준으로 합니다)'),
+      h('select', { class: 'inp', value: S.settings.markSize || 'm', onchange: ui.guard(function (e) {
+        return S.saveSettings({ markSize: e.target.value }).then(function () { ui.toast('적용했습니다.'); });
+      }) }, MARK.map(function (o) { return h('option', { value: o.v }, o.label); }))));
+
+    var LAYOUTS = [{ v: 'auto', label: '자동 (화면 크기에 맞춤 · 권장)' }, { v: 'phone', label: '좁은 화면 배치 (버튼 한 줄, 도면 크게)' }, { v: 'wide', label: '넓은 화면 배치 (버튼 모두 펼침)' }];
+    var SCALES = [{ v: 0.9, label: '작게 (90%)' }, { v: 1, label: '보통 (100%)' }, { v: 1.1, label: '크게 (110%)' }, { v: 1.2, label: '아주 크게 (120%)' }];
+    box.appendChild(h('section', { class: 'card' }, h('h3', null, '화면 배치 · 글자 크기'),
+      h('p', { class: 'sub' }, '자동이면 폴드 펼친 화면·태블릿은 넓은 배치, 플립·S 시리즈 같은 길쭉한 폰은 좁은 배치로 바뀝니다. 지금 화면: ' + window.innerWidth + '×' + window.innerHeight + ' → ' + (document.body.classList.contains('compact') ? '좁은 배치' : '넓은 배치')),
+      h('label', { class: 'fld' }, h('span', null, '화면 배치'),
+        h('select', { class: 'inp', value: S.settings.layout || 'auto', onchange: ui.guard(function (e) {
+          return S.saveSettings({ layout: e.target.value }).then(function () { applyLayout(); renderActive(); ui.toast('적용했습니다.'); });
+        }) }, LAYOUTS.map(function (o) { return h('option', { value: o.v }, o.label); }))),
+      h('label', { class: 'fld' }, h('span', null, '글자·버튼 크기'),
+        h('select', { class: 'inp', value: String(S.settings.uiScale || 1), onchange: ui.guard(function (e) {
+          return S.saveSettings({ uiScale: Number(e.target.value) }).then(function () { applyLayout(); renderActive(); ui.toast('적용했습니다.'); });
+        }) }, SCALES.map(function (o) { return h('option', { value: String(o.v) }, o.label); })))));
+
+    if (DM.bt && DM.bt.available()) {
+      var tb = DM.bt.tabletState(), pb = DM.bt.phoneState();
+      box.appendChild(h('section', { class: 'card' }, h('h3', null, '블루투스 연동 (폰 ↔ 태블릿 동시 작업)'),
+        h('p', { class: 'sub' }, '처음 한 번만 안드로이드 설정 → 연결 → 블루투스에서 폰과 태블릿을 페어링하세요. 켜 둔 연동은 앱을 다시 켜도 자동으로 이어집니다.'),
+        h('p', null, h('b', null, '태블릿: '), tb.on ? '받기 켜짐' + (tb.peers.length ? ' · 연결된 폰: ' + tb.peers.join(', ') : ' · 폰 기다리는 중') : '꺼져 있음'),
+        h('p', null, h('b', null, '폰: '), pb.on ? (pb.connected ? pb.name + ' 연결됨' : '태블릿 기다리는 중') + (pb.queued ? ' · 보낼 사진 ' + pb.queued + '장' : '') : '꺼져 있음'),
+        h('div', { class: 'toolbar' },
+          h('button', { class: 'btn' + (tb.on ? '' : ' primary'), onclick: ui.guard(function () {
+            return Promise.resolve(tb.on ? DM.bt.stopTablet() : DM.bt.startTablet()).then(function () { renderActive(); });
+          }) }, tb.on ? '태블릿 받기 끄기' : '이 기기 = 태블릿 (받기 켜기)'),
+          h('button', { class: 'btn' + (pb.on ? '' : ' primary'), onclick: function () { DM.bt.openPhoneMode(); } }, pb.on ? '폰 촬영 모드 열기' : '이 기기 = 폰 (촬영 모드)'))));
+    }
+
+    var stor = h('div', { class: 'sub' }, '확인 중…');
+    box.appendChild(h('section', { class: 'card' }, h('h3', null, '저장 공간'), stor,
+      h('div', { class: 'toolbar' },
+        h('button', { class: 'btn', onclick: ui.guard(function () { return S.estimate().then(function (e) { paintStorage(stor, e); }); }) }, '새로고침'),
+        h('button', { class: 'btn', disabled: !S.project, onclick: ui.guard(cleanImages) }, '사용하지 않는 사진 정리'))));
+    S.estimate().then(function (e) { paintStorage(stor, e); });
+
+    box.appendChild(h('section', { class: 'card' }, h('h3', null, '프로젝트'),
+      S.project ? h('div', null, h('p', null, h('b', null, S.project.name)),
+        h('button', { class: 'btn', onclick: ui.guard(function () {
+          return ui.prompt('프로젝트 이름', S.project.name).then(function (n) { if (n != null && n.trim()) { S.project.name = n.trim(); return S.saveProject().then(renderActive); } });
+        }) }, '이름 변경')) : h('p', { class: 'sub' }, '열린 프로젝트 없음')));
+    box.appendChild(h('section', { class: 'card' }, h('h3', null, '정보'), h('p', { class: 'sub' }, '결함조사 매니저 모바일 v' + DM.VERSION + ' · 모든 데이터는 이 기기에만 저장됩니다.')));
+  }
+  function paintStorage(el, e) {
+    el.textContent = e ? '사용 ' + ui.fmtBytes(e.usage) + ' / 가능 ' + ui.fmtBytes(e.quota) + ' · 영구 저장: ' + (e.persisted ? '허용됨' : '요청 안 됨(브라우저/앱이 정리할 수 있음)') : '이 환경에서는 저장 공간 정보를 제공하지 않습니다.';
+  }
+  function cleanImages() {
+    return S.unusedImages().then(function (keys) {
+      if (!keys.length) { ui.toast('정리할 사진이 없습니다.'); return; }
+      return ui.confirm('어디에도 쓰이지 않는 사진 ' + keys.length + '장을 삭제할까요? (실행 취소 기록도 초기화됩니다)', '정리', true).then(function (ok) {
+        if (ok) return S.gcImages().then(function (n) { ui.toast(n + '장을 정리했습니다.'); renderActive(); });
+      });
+    });
+  }
+
+  DM.registerTab({ id: 'home', label: '홈', order: 1, render: renderHome });
+  DM.registerTab({ id: 'settings', label: '설정', order: 99, render: renderSettings });
+
+  /* ---------- 셸 ---------- */
+  // 탭 이동 기록: 뒤로가기 때 이전 탭으로 돌아간다. 홈으로 가면 기록을 비운다(홈이 출발점).
+  var hist = [];
+  function go(id, fromBack) {
+    if (!fromBack && id !== active) {
+      if (id === 'home') hist = [];
+      else { hist = hist.filter(function (x) { return x !== active && x !== id; }); hist.push(active); }
+    }
+    lastBackAt = 0; // 탭을 옮기면 '한 번 더 누르면 종료' 대기를 취소
+    if (id !== active) { var cur = DM.tabs.filter(function (t) { return t.id === active; })[0]; if (cur && cur.leave) cur.leave(); }
+    active = id; DM.db.setMeta('activeTab', id).catch(function () {}); renderNav(); renderActive();
+  }
+  /* 뒤로가기(안드로이드 버튼): 열린 창 닫기 → 이전 탭 → 홈 → 앱 종료 */
+  function back() {
+    if (ui.closeTopLayer()) return 'layer';
+    if (active !== 'home') {
+      var prev = hist.pop();
+      while (prev && (prev === active || !DM.tabs.some(function (t) { return t.id === prev; }))) prev = hist.pop();
+      go(prev || 'home', true);
+      return 'tab';
+    }
+    if (busy) { ui.toast('가져오는 중입니다. 끝날 때까지 기다려 주세요.'); return 'busy'; }
+    // 홈: 2초 안에 한 번 더 눌러야 종료 (실수로 앱이 꺼지지 않게)
+    var now = Date.now();
+    if (now - lastBackAt < EXIT_WINDOW) { lastBackAt = 0; exitApp(); return 'exit'; }
+    lastBackAt = now;
+    ui.toast('한 번 더 누르면 종료됩니다.', EXIT_WINDOW);
+    return 'armed';
+  }
+  var EXIT_WINDOW = 2000, lastBackAt = 0;
+  var busy = false; // 가져오기 등 진행 중에는 홈에서 뒤로가기로 종료하지 않는다
+  function nativeApp() {
+    var C = window.Capacitor;
+    if (!C || !(C.isNativePlatform ? C.isNativePlatform() : C.isNative)) return null;
+    return (C.Plugins && C.Plugins.App) || (C.registerPlugin ? C.registerPlugin('App') : null);
+  }
+  function exitApp() {
+    var A = nativeApp();
+    if (A && A.exitApp) A.exitApp();
+  }
+  function renderNav() {
+    var nav = document.getElementById('nav'); nav.textContent = '';
+    // 좁은 화면·큰 글자에서는 '결함/위치도'처럼 앞 두 글자 뒤에서만 줄바꿈 (글자가 서로 붙지 않게)
+    DM.tabs.forEach(function (t) {
+      var L = t.label, lab = L.length > 3 ? [L.slice(0, 2), h('wbr'), L.slice(2)] : [L];
+      nav.appendChild(h.apply(null, ['button', { class: 'nav-btn' + (t.id === active ? ' on' : ''), 'aria-label': L, onclick: function () { go(t.id); } }].concat(lab)));
+    });
+    var pr = document.getElementById('hdrProject');
+    pr.textContent = S.project ? S.project.name : '프로젝트 없음';
+  }
+  function renderActive() {
+    var main = document.getElementById('main'), t = DM.tabs.filter(function (x) { return x.id === active; })[0];
+    if (t) t.render(main);
+  }
+
+  /* ---------- 화면 크기별 배치 ----------
+     좁은 화면(폭 < 600px, 예: 플립·S 시리즈 세로) 또는 낮은 화면(높이 < 500px, 폰 가로)이면 body.compact.
+     폴드를 펴고 접을 때도 즉시 다시 판단한다. 글자·버튼 크기는 화면 전체 배율(zoom). */
+  function applyLayout() {
+    var z = Number(S.settings.uiScale) || 1;
+    document.documentElement.style.zoom = z === 1 ? '' : String(z);
+    var w = window.innerWidth / z, hh = window.innerHeight / z, mode = S.settings.layout || 'auto';
+    var compact = mode === 'phone' || (mode === 'auto' && (w < 600 || hh < 500));
+    document.body.classList.toggle('compact', compact);
+    document.body.classList.toggle('short', hh < 500);
+    updHints();
+  }
+  // 옆으로 밀리는 버튼 줄: 더 있는 쪽 가장자리를 흐리게 (.more-l / .more-r)
+  function updHints() {
+    [].slice.call(document.querySelectorAll('.main > .toolbar')).forEach(function (tb) {
+      var over = document.body.classList.contains('compact') && tb.scrollWidth > tb.clientWidth + 2;
+      tb.classList.toggle('more-l', over && tb.scrollLeft > 2);
+      tb.classList.toggle('more-r', over && tb.scrollLeft + tb.clientWidth < tb.scrollWidth - 2);
+    });
+  }
+  DM.applyLayout = applyLayout;
+  function paintStatus(st) {
+    var pill = document.getElementById('pill'), ban = document.getElementById('banner');
+    var t = { saved: '저장됨', saving: '저장 중…', error: '저장 실패', idle: '준비' }[st.state] || '';
+    pill.textContent = st.state === 'saved' ? '저장됨 ' + new Date(st.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : t;
+    pill.className = 'pill ' + st.state;
+    ban.textContent = '';
+    if (st.state === 'error') {
+      ban.appendChild(h('div', { class: 'banner-err', role: 'alert' }, h('b', null, '데이터가 저장되지 않았습니다. '), st.msg + ' ',
+        h('button', { class: 'btn small', onclick: ui.guard(function () { return S.retrySave(); }) }, '다시 저장')));
+    }
+  }
+
+  window.addEventListener('DOMContentLoaded', function () {
+    S.onStatus(paintStatus);
+    S.on(function () { renderNav(); if (active !== 'settings') renderActive(); });
+    window.addEventListener('error', function (e) { ui.toast('오류: ' + (e.message || e), 6000); });
+    window.addEventListener('unhandledrejection', function (e) { ui.toast('오류: ' + DM.describeError(e.reason), 6000); });
+    window.addEventListener('beforeunload', function (e) { if (S.unsaved) { e.preventDefault(); e.returnValue = ''; } });
+    // 안드로이드 하드웨어/제스처 뒤로가기. 리스너를 등록하면 기본 동작(즉시 종료)이 꺼진다.
+    var A = nativeApp();
+    if (A && A.addListener) A.addListener('backButton', function () { back(); });
+    // PC 브라우저 확인용: Esc 로 열린 창 닫기
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') ui.closeTopLayer(); });
+    applyLayout();
+    var rz = null;
+    window.addEventListener('resize', function () { clearTimeout(rz); rz = setTimeout(applyLayout, 120); });
+    document.addEventListener('scroll', function (e) { if (e.target && e.target.classList && e.target.classList.contains('toolbar')) updHints(); }, true);
+    new MutationObserver(function () { updHints(); }).observe(document.getElementById('main'), { childList: true });
+    S.init().then(function () { applyLayout(); return DM.db.getMeta('activeTab', 'home'); }).then(function (t) {
+      active = DM.tabs.some(function (x) { return x.id === t; }) ? t : 'home';
+      if (!S.project && ['sheet', 'plan', 'esheet', 'eplan'].indexOf(active) >= 0) active = 'home';
+      renderNav(); renderActive();
+      if (DM.bt) DM.bt.autoStart(); // 켜 두었던 블루투스 연동(태블릿 받기 / 폰 촬영 모드) 다시 켜기
+    }).catch(function (e) {
+      document.getElementById('main').appendChild(h('div', { class: 'banner-err' }, '저장소를 열 수 없습니다: ' + DM.describeError(e)));
+    });
+  });
+  DM.go = go;
+  /* 결함표 ↔ 위치도 대조: 특정 결함을 다른 탭에서 찾아 강조한다.
+     opts.place: 위치도에서 위치 지정 모드로 시작 (위치 미지정 결함) */
+  var focusReq = null;
+  DM.showDefect = function (id, tab, opts) {
+    var d = S.defects.find(function (x) { return x.id === id; });
+    if (!d) return Promise.resolve();
+    focusReq = { id: id, tab: tab, place: !!(opts && opts.place) };
+    var p = d.floor !== S.project.activeFloor ? S.setActiveFloor(d.floor) : Promise.resolve();
+    return p.then(function () { go(tab); });
+  };
+  // 장비조사표 ↔ 장비위치도 대조 (결함과 같은 방식)
+  DM.showEquip = function (id, tab, opts) {
+    var e = S.equips.find(function (x) { return x.id === id; });
+    if (!e) return Promise.resolve();
+    focusReq = { id: id, tab: tab, place: !!(opts && opts.place) };
+    var p = e.floor !== S.project.activeFloor ? S.setActiveFloor(e.floor) : Promise.resolve();
+    return p.then(function () { go(tab); });
+  };
+  DM.takeFocus = function (tab) { // 해당 탭이 그릴 때 한 번 가져간다
+    if (!focusReq || focusReq.tab !== tab) return null;
+    var r = focusReq; focusReq = null;
+    return tab === 'plan' || tab === 'eplan' ? r : r.id;
+  };
+  DM.activeTab = function () { return active; };
+  DM.back = back;
+})(window.DM = window.DM || {});

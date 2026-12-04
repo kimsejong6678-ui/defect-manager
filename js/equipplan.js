@@ -1,0 +1,443 @@
+/* 장비조사 위치도 탭 (PC equipment_cad_ui.py 이식)
+   - 마킹 = 화살표 끝(조사 위치, e.x/e.y 0~1 비율) + 짧은 수평선 + 색 박스(약칭+번호를 한 줄씩: R3 / D3 / S3).
+     화살표 끝은 위치에 고정, 박스를 끌면 긴 연결선만 길이·각도가 바뀐다. 박스는 화살표 쪽 측면에 선이 붙는다.
+   - 장비조사표 행과 1:1. 번호는 행 순서(seq)로만 매긴다(경로 재정렬도 순서만 바꾼다).
+   - 도면: 층별 장비조사 전용 도면(plans[층].equip), 없으면 결함 위치도 도면을 함께 쓴다.
+   - 뷰어(확대·축소 버튼, 두 손가락 확대, 누르는 영역 44px)는 결함 위치도와 같은 것(DM.planCore)을 쓴다. */
+(function (DM) {
+  'use strict';
+  var h = DM.h, S = DM.store, ui = DM.ui, C = DM.planCore;
+  var NS = 'http://www.w3.org/2000/svg';
+  var V = null, addMode = false, placing = null, pathMode = null, pendingFocus = null;
+
+  /* ---------- 마킹 기하 ----------
+     단위: 마킹 단위 u = 결함 번호 원 지름과 같은 D(도면 장변 × 마킹 크기 설정). 저장 값(bx, by)은 u 단위.
+     그릴 때는 글자 최소 크기 문제(안드로이드)를 피하려고 u 를 K=100 으로 키운 좌표로 그리고 화면 배율로 줄인다. */
+  var K = 100, LINE_H = 0.92, PAD_Y = 0.24, CHAR_W = 0.44, PAD_X = 0.36, MIN_W = 1.6;
+  var STUB = 0.65, ARROW_L = 0.42, ARROW_W = 0.2, LINE_W = 0.14, FONT = 0.62, TIP_R = 0.26;
+  function hasXY(e) { return typeof e.x === 'number' && typeof e.y === 'number'; }
+  function labelsOf(e) { var l = DM.equipLabels(e); return l.length ? l : ['#' + e.no]; }
+  function colorOf(e) { return e.color || DM.equipConf(S.project).color || DM.EQUIP_COLORS[0].hex; }
+  function sizeOf(e) { // u 단위 박스 크기
+    var l = labelsOf(e), mc = Math.max.apply(null, l.map(function (s) { return s.length; }));
+    return { w: Math.max(MIN_W, mc * CHAR_W + PAD_X * 2), h: l.length * LINE_H + PAD_Y * 2 };
+  }
+  function defOff(sz) { return { x: 1.4, y: -sz.h - 0.7 }; } // 기본: 화살표 끝의 오른쪽 위
+  function offOf(e, sz) { return (typeof e.bx === 'number' && typeof e.by === 'number') ? { x: e.bx, y: e.by } : defOff(sz || sizeOf(e)); }
+  // 지시선: 화살표 끝(0,0) → 꺾임점 → 박스 측면 중앙. 화살표 끝이 박스 중심보다 왼쪽이면 왼쪽 측면에 붙는다.
+  function leader(sz, o) {
+    var left = 0 < o.x + sz.w / 2;
+    var ax = left ? o.x : o.x + sz.w, ay = o.y + sz.h / 2, ex = ax + (left ? -STUB : STUB);
+    return { ax: ax, ay: ay, ex: ex, ey: ay };
+  }
+
+  function svgEl(tag, attrs) { var n = document.createElementNS(NS, tag); Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); }); return n; }
+  function buildMark(v, e, o, tip) {
+    var sz = sizeOf(e), off = o || offOf(e, sz), c = colorOf(e), L = leader(sz, off), lb = labelsOf(e);
+    var p = tip || { x: e.x, y: e.y };
+    var g = svgEl('g', { class: 'eq', 'data-id': e.id });
+    g.style.transform = 'translate(' + (p.x * v.W) + 'px,' + (p.y * v.H) + 'px) scale(var(--eqS))';
+    g.dataset.ox = off.x; g.dataset.oy = off.y;
+    g.appendChild(svgEl('polyline', { class: 'eq-ln', points: '0,0 ' + L.ex * K + ',' + L.ey * K + ' ' + L.ax * K + ',' + L.ay * K, stroke: c, 'stroke-width': LINE_W * K, fill: 'none', 'stroke-linejoin': 'round' }));
+    var ang = Math.atan2(-L.ey, -L.ex), dx = Math.cos(ang), dy = Math.sin(ang), px = -dy, py = dx;
+    if (Math.hypot(L.ex, L.ey) > ARROW_L * 1.2) {
+      g.appendChild(svgEl('polygon', { class: 'eq-ar', fill: c, points: [0, 0, (-dx * ARROW_L + px * ARROW_W) * K, (-dy * ARROW_L + py * ARROW_W) * K, (-dx * ARROW_L - px * ARROW_W) * K, (-dy * ARROW_L - py * ARROW_W) * K].join(' ') }));
+    }
+    g.appendChild(svgEl('rect', { class: 'eq-box', x: off.x * K, y: off.y * K, width: sz.w * K, height: sz.h * K, fill: c, rx: 6 }));
+    var fg = DM.textOn(c);
+    lb.forEach(function (t, i) {
+      var tx = svgEl('text', { x: (off.x + sz.w / 2) * K, y: (off.y + PAD_Y + LINE_H * (i + 0.5)) * K, fill: fg, 'font-size': FONT * K, 'font-weight': 700, 'text-anchor': 'middle', 'dominant-baseline': 'central' });
+      tx.textContent = t; g.appendChild(tx);
+    });
+    // 누르는 영역(투명): 화살표 끝(옮기기)·박스(편집/끌기). 화면에서 최소 44px 이 되게 테두리 두께를 CSS 변수로 키운다.
+    g.appendChild(svgEl('circle', { class: 'eq-tip', cx: 0, cy: 0, r: TIP_R * K }));
+    g.appendChild(svgEl('rect', { class: 'eq-hitbox', x: off.x * K, y: off.y * K, width: sz.w * K, height: sz.h * K }));
+    return g;
+  }
+  function drawMarks(v) {
+    if (!v.layer) return;
+    v.layer.textContent = '';
+    v.layer.setAttribute('width', v.W); v.layer.setAttribute('height', v.H);
+    floorRows().forEach(function (e) { if (hasXY(e)) v.layer.appendChild(buildMark(v, e)); });
+  }
+  function floorRows() { var f = S.project.activeFloor; return S.equips.filter(function (e) { return e.floor === f; }); }
+  // 확대가 바뀔 때마다: 박스 배율(--eqS)과 누르는 영역 두께
+  function onApply(v) {
+    var s = v.D * v.mks / K, hitK = C.HIT_PX / (v.z * s);
+    v.stage.style.setProperty('--eqS', String(s));
+    v.stage.style.setProperty('--eqSw', Math.max(0, hitK - LINE_H * K - PAD_Y * 2 * K) + 'px');
+    v.stage.style.setProperty('--eqTipSw', Math.max(0, hitK - TIP_R * 2 * K) + 'px');
+  }
+
+  /* ---------- 박스 자동 배치 (겹침 회피) ----------
+     후보: 화살표 끝 기준 오른쪽 위 → 왼쪽 위 → 오른쪽 아래 → 왼쪽 아래 → 오른쪽 → 왼쪽, 거리 3단계.
+     비용: 다른 박스와 겹친 면적 + 다른 화살표 끝을 가림 + 도면 밖. 직접 옮긴 박스(boxManual)는 그대로 둔다. */
+  function cands(sz) {
+    var c = [];
+    [1.4, 2.6, 3.8].forEach(function (r) {
+      c.push({ x: r, y: -sz.h - r * 0.5 }, { x: -sz.w - r, y: -sz.h - r * 0.5 }, { x: r, y: r * 0.5 }, { x: -sz.w - r, y: r * 0.5 },
+        { x: r + 0.3, y: -sz.h / 2 }, { x: -sz.w - r - 0.3, y: -sz.h / 2 });
+    });
+    return c;
+  }
+  function itemOf(v, e, tip) {
+    var sz = sizeOf(e), p = tip || { x: e.x, y: e.y };
+    return { id: e.id, p: { x: p.x * v.W / U(v), y: p.y * v.H / U(v) }, sz: sz, o: offOf(e, sz), o0: offOf(e, sz), manual: !!e.boxManual };
+  }
+  function overlap(a, b, m) {
+    var w = Math.min(a.x + a.w + m, b.x + b.w + m) - Math.max(a.x - m, b.x - m), hh = Math.min(a.y + a.h + m, b.y + b.h + m) - Math.max(a.y - m, b.y - m);
+    return w > 0 && hh > 0 ? w * hh : 0;
+  }
+  function rectOf(it, o) { return { x: it.p.x + o.x, y: it.p.y + o.y, w: it.sz.w, h: it.sz.h }; }
+  function costAt(v, items, it, o) {
+    var R = rectOf(it, o), cost = 0, maxX = v.W / U(v), maxY = v.H / U(v), mine = segsOf(it, o);
+    if (R.x < 0 || R.y < 0 || R.x + R.w > maxX || R.y + R.h > maxY) cost += 10;
+    items.forEach(function (q) {
+      if (q === it) return;
+      if (q.ghost) { // 아직 배치 전인 마킹: 조사 위치(화살표 끝)만 피한다
+        if (q.p.x > R.x - 0.35 && q.p.x < R.x + R.w + 0.35 && q.p.y > R.y - 0.35 && q.p.y < R.y + R.h + 0.35) cost += 1;
+        return;
+      }
+      var Q = rectOf(q, q.o);
+      cost += overlap(R, Q, 0.1);
+      if (q.p.x > R.x - 0.35 && q.p.x < R.x + R.w + 0.35 && q.p.y > R.y - 0.35 && q.p.y < R.y + R.h + 0.35) cost += 1; // 다른 조사 위치를 가림
+      // 지시선이 다른 박스를 지나가면(내 선 → 남의 박스, 남의 선 → 내 박스) 글자를 가리므로 피한다
+      mine.forEach(function (s) { if (segHitsRect(s, Q, 0.08)) cost += 0.6; });
+      segsOf(q, q.o).forEach(function (s) {
+        if (segHitsRect(s, R, 0.08)) cost += 0.6;
+        mine.forEach(function (m) { if (segsCross(m, s)) cost += 0.3; }); // 지시선끼리 엇갈림
+      });
+    });
+    return cost;
+  }
+  // 지시선 두 구간(화살표 끝→꺾임점, 꺾임점→박스), u 단위 절대 좌표
+  function segsOf(it, o) {
+    var L = leader(it.sz, o), p = it.p, e = { x: p.x + L.ex, y: p.y + L.ey }, a = { x: p.x + L.ax, y: p.y + L.ay };
+    return [[p, e], [e, a]];
+  }
+  function segsCross(a, b) { // 두 선분이 서로 엇갈리는지 (끝점 접촉은 제외)
+    function side(p, q, r) { return (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x); }
+    var d1 = side(b[0], b[1], a[0]), d2 = side(b[0], b[1], a[1]), d3 = side(a[0], a[1], b[0]), d4 = side(a[0], a[1], b[1]);
+    return d1 * d2 < 0 && d3 * d4 < 0;
+  }
+  function segHitsRect(s, R, m) { // 선분-사각형 교차 (Liang–Barsky). 사각형을 m 만큼 줄여 가장자리 접촉은 무시
+    var x0 = s[0].x, y0 = s[0].y, dx = s[1].x - x0, dy = s[1].y - y0, t0 = 0, t1 = 1;
+    var p = [-dx, dx, -dy, dy], q = [x0 - (R.x + m), (R.x + R.w - m) - x0, y0 - (R.y + m), (R.y + R.h - m) - y0];
+    for (var i = 0; i < 4; i++) {
+      if (p[i] === 0) { if (q[i] < 0) return false; continue; }
+      var t = q[i] / p[i];
+      if (p[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    }
+    return t0 < t1;
+  }
+  function bestOff(v, items, it) {
+    var cs = cands(it.sz), best = cs[0], bc = Infinity;
+    for (var i = 0; i < cs.length; i++) {
+      var c = costAt(v, items, it, cs[i]) + i * 1e-4;
+      if (c < 1e-3) return cs[i];
+      if (c < bc) { bc = c; best = cs[i]; }
+    }
+    return best;
+  }
+  // target: { e(행, 새 행이면 임시 객체), tip:{x,y}, fixed: 직접 옮긴 박스 오프셋 } → { off, others:[{id, patch}] }
+  function autoLayout(v, target) {
+    var items = [];
+    floorRows().forEach(function (e) { if (hasXY(e) && e.id !== target.e.id) items.push(itemOf(v, e)); });
+    var me = itemOf(v, target.e, target.tip); me.isTarget = true; items.push(me);
+    me.o = target.fixed || bestOff(v, items, me);
+    relayout(v, items);
+    return { off: r2(me.o), others: changedOf(items) };
+  }
+  function relayout(v, items, all) {
+    for (var pass = 0; pass < 4; pass++) {
+      var changed = false;
+      items.forEach(function (it) {
+        if (it.isTarget || (it.manual && !all) || costAt(v, items, it, it.o) < 1e-3) return;
+        var nb = bestOff(v, items, it);
+        if (costAt(v, items, it, nb) < costAt(v, items, it, it.o) - 1e-3) { it.o = nb; changed = true; }
+      });
+      if (!changed) break;
+    }
+  }
+  function changedOf(items, force) {
+    var out = [];
+    items.forEach(function (it) {
+      if (it.isTarget || (!force && it.o.x === it.o0.x && it.o.y === it.o0.y)) return;
+      var o = r2(it.o), pt = { bx: o.x, by: o.y }; if (force) pt.boxManual = false;
+      out.push({ id: it.id, patch: pt });
+    });
+    return out;
+  }
+  // 배치 계산 단위 = 화면에 실제로 보이는 마킹 크기(축소해서 크게 보일 때 포함). 지금 화면에서 겹치지 않게 한다.
+  function U(v) { return v.D * (v.mks || 1); }
+  function r2(o) { return { x: Math.round(o.x * 100) / 100, y: Math.round(o.y * 100) / 100 }; }
+  function r4(n) { return Math.round(n * 10000) / 10000; }
+  function clamp01(n) { return Math.max(0, Math.min(1, n)); }
+  // [겹침 자동 조정]: 이 층의 모든 박스(직접 옮긴 것 포함)를 다시 배치 (PC 와 같음). 실행 취소 가능.
+  function arrangeAll() {
+    if (!V || !V.D) return;
+    var items = floorRows().filter(hasXY).map(function (e) { var it = itemOf(V, e); it.ghost = true; return it; });
+    if (!items.length) { ui.toast('이 층에 마킹이 없습니다.'); return; }
+    // 번호 순서대로 하나씩: 먼저 놓인 박스·지시선을 피해 자리를 잡고, 그 뒤 몇 번 다듬는다
+    items.forEach(function (it) { it.o = bestOff(V, items, it); it.ghost = false; });
+    relayout(V, items, true);
+    return S.updateEquips(changedOf(items, true)).then(function () { ui.toast('박스 ' + items.length + '개를 겹치지 않게 다시 배치했습니다. 실행 취소 가능'); });
+  }
+
+  /* ---------- 화면 ---------- */
+  function planIds(floor) { var p = (S.project.plans || {})[floor] || {}; return { own: p.equip || null, img: p.equip || p.base || null }; }
+  function render(el) {
+    el.textContent = '';
+    if (!S.project) { el.appendChild(h('div', { class: 'empty' }, h('p', null, '열려 있는 프로젝트가 없습니다.'), h('p', { class: 'sub' }, '홈에서 프로젝트를 만들거나 열어 주세요.'))); return; }
+    var p = S.project, floor = p.activeFloor, ids = planIds(floor), imgId = ids.img, conf = DM.equipConf(p);
+    var rows = floorRows(), unplaced = rows.filter(function (e) { return !hasXY(e); });
+    var fr = DM.takeFocus && DM.takeFocus('eplan');
+    if (fr) pendingFocus = fr;
+    var colorSel = h('select', { class: 'inp', 'aria-label': '새 마킹 박스 색상', value: conf.color, onchange: ui.guard(function (e) { return S.setEquipConf({ color: e.target.value }).then(function () { ui.toast('새 마킹의 박스 색상을 바꿨습니다. (이미 찍은 마킹은 편집창에서)'); }); }) },
+      DM.EQUIP_COLORS.map(function (c) { return h('option', { value: c.hex }, '■ ' + c.name); }));
+    colorSel.style.color = conf.color;
+    el.appendChild(h('div', { class: 'toolbar' },
+      h('button', { class: 'btn jump', onclick: function () { cancelAll(); DM.go('esheet'); } }, '‹ 장비조사표로 가기'),
+      h('select', { class: 'inp', 'aria-label': '층 선택', value: floor, onchange: ui.guard(function (e) { cancelAll(); V = null; return S.setActiveFloor(e.target.value); }) },
+        p.floors.map(function (f) { return h('option', { value: f }, f); })),
+      // 자주 쓰는 버튼을 앞에 (좁은 화면에서는 한 줄로 옆으로 밀어서 봄)
+      imgId ? h('button', { class: 'btn' + (addMode ? ' primary on' : ''), 'aria-pressed': addMode ? 'true' : 'false', onclick: function () { var on = !addMode; cancelAll(); addMode = on; render(el); } }, addMode ? '마킹 추가 켜짐' : '마킹 추가') : null,
+      h('button', { class: 'btn', onclick: DM.openEquipList }, '장비 선택 (' + conf.list.filter(function (q) { return q.checked; }).map(function (q) { return q.code; }).join('·') + ')'),
+      imgId && unplaced.length ? h('button', { class: 'btn', onclick: function () { openUnplaced(unplaced); } }, '위치 미지정 ' + unplaced.length + '건') : null,
+      imgId ? h('button', { class: 'btn ghost', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '실행 취소') : null,
+      colorSel,
+      imgId ? h('button', { class: 'btn' + (pathMode ? ' primary on' : ''), 'aria-pressed': pathMode ? 'true' : 'false', onclick: function () { if (pathMode) cancelPath(); else startPath(); } }, pathMode ? '경로 재정렬 (취소)' : '경로 재정렬') : null,
+      imgId ? h('button', { class: 'btn ghost', onclick: ui.guard(arrangeAll) }, '겹침 자동 조정') : null,
+      h('button', { class: 'btn', onclick: function () { cancelAll(); DM.openFloorManager(); } }, '층 관리'),
+      h('button', { class: 'btn' + (imgId ? '' : ' primary'), onclick: function () { C.pickPlanFile('equip'); } }, ids.own ? '도면 바꾸기' : imgId ? '장비용 도면 따로 불러오기' : '도면 불러오기 (PDF·이미지)'),
+      ids.own ? h('button', { class: 'btn ghost danger-text', onclick: ui.guard(removePlan) }, '장비 도면 삭제') : null));
+
+    if (!imgId) {
+      if (pendingFocus) { pendingFocus = null; ui.toast(floor + ' 도면이 없어 위치를 보여 줄 수 없습니다. 먼저 도면을 불러와 주세요.', 4000); }
+      el.appendChild(h('div', { class: 'empty' }, h('p', null, floor + ' 도면이 없습니다.'),
+        h('p', null, h('button', { class: 'btn primary', onclick: function () { DM.floors.pickBulkPdf(); } }, '전체 도면 PDF 불러오기 (쪽마다 층)')),
+        h('p', { class: 'sub' }, '결함 위치도에 도면을 불러오면 여기서도 같은 도면을 씁니다. 장비조사용 도면이 따로 있으면 [도면 불러오기]로 여세요.')));
+      return;
+    }
+    var hint = pathMode ? '번호를 매길 순서대로 마킹들을 지나가게 선을 그으세요. 손을 떼면 1번부터 재정렬됩니다. (두 손가락: 확대 / 뒤로가기: 취소)'
+      : placing ? '도면에서 ' + placing.label + ' 조사 위치를 누르세요. (뒤로가기: 취소)'
+      : addMode ? '조사 위치를 누르면 마킹이 추가됩니다 (선택한 장비: ' + conf.list.filter(function (q) { return q.checked; }).map(function (q) { return q.code; }).join('·') + '). 박스를 끌면 위치 조절.'
+        : '박스를 누르면 편집, 박스를 끌면 지시선 조절, 화살표 끝을 끌면 조사 위치 이동. ' + (ids.own ? '' : '(결함 위치도 도면 사용 중)');
+    el.appendChild(h('div', { class: 'plan-hint' + (placing || addMode || pathMode ? ' on' : '') }, hint));
+
+    var key = 'eq|' + p.id + '|' + floor + '|' + imgId;
+    if (!V || V.key !== key) {
+      V = C.makeViewer(key, imgId, { draw: drawMarks, focus: applyFocus, bind: bindGestures, onApply: onApply });
+      V.layer = svgEl('svg', { class: 'eq-layer' });
+      V.stage.appendChild(V.layer);
+      V.el.classList.add('eq-view');
+    }
+    var old = V.el.querySelector('.eq-legend'); if (old) old.remove();
+    V.el.appendChild(legend());
+    el.appendChild(V.el);
+    if (V.ready && !V.fitted) C.fit(V);
+    if (V.ready) { C.apply(V); drawMarks(V); applyFocus(V); }
+  }
+  // 범례 (PC '장비조사 범례'): 이 프로젝트에서 쓴 장비, 없으면 체크된 장비
+  function legend() {
+    var conf = DM.equipConf(S.project), used = {};
+    S.equips.forEach(function (e) { (e.codes || []).forEach(function (c) { used[c] = 1; }); });
+    var list = conf.list.filter(function (q) { return used[q.code]; });
+    Object.keys(used).forEach(function (c) { if (!conf.list.some(function (q) { return q.code === c; })) list.push({ code: c, name: '(목록에 없음)' }); });
+    if (!list.length) list = conf.list.filter(function (q) { return q.checked; });
+    return h('div', { class: 'eq-legend', 'aria-label': '장비조사 범례' }, h('b', null, '장비조사 범례'),
+      list.map(function (q) { return h('div', null, h('span', { class: 'eq-code-tag' }, q.code), ' ' + q.name); }));
+  }
+
+  /* 장비조사표 → 위치도: 그 마킹을 가운데로 확대해 강조. 위치가 없으면 위치 지정 모드 */
+  function applyFocus(v) {
+    var f = pendingFocus; if (!f || !v.ready) return;
+    pendingFocus = null;
+    var e = S.equips.find(function (x) { return x.id === f.id; });
+    if (!e) return;
+    if (f.place || !hasXY(e)) { addMode = false; startPlacing(e.id, 'No.' + e.no + ' (' + DM.equipLabels(e).join('·') + ')'); return; }
+    var r = C.rectOf(v.el), z = Math.min(v.maxZ || 50, Math.max(v.z, 60 / v.D));
+    v.z = z; v.tx = r.width / 2 - e.x * v.W * z; v.ty = r.height / 2 - e.y * v.H * z;
+    C.apply(v);
+    var g = v.layer.querySelector('.eq[data-id="' + e.id + '"]');
+    if (g) { g.classList.add('focus'); setTimeout(function () { g.classList.remove('focus'); }, 2600); }
+  }
+
+  /* ---------- 제스처 (결함 위치도와 같은 규칙) ---------- */
+  function bindGestures(v) {
+    var el = v.el;
+    el.addEventListener('pointerdown', function (e) {
+      if (!v.ready) return;
+      if (e.target.closest && e.target.closest('.zoom-ctl')) return;
+      try { el.setPointerCapture(e.pointerId); } catch (_) { /* 캡처 없이 진행 */ }
+      v.ptrs[e.pointerId] = { x: C.cX(e), y: C.cY(e) };
+      var ids = Object.keys(v.ptrs);
+      if (ids.length === 1 && pathMode) {
+        var r0 = C.rectOf(el);
+        v.gesture = { type: 'path', pts: [C.toRatio(v, C.cX(e), C.cY(e))], scr: [{ x: C.cX(e) - r0.left, y: C.cY(e) - r0.top }], len: 0 };
+        C.drawPath(v, v.gesture.scr);
+        return;
+      }
+      if (ids.length === 1) {
+        var t = e.target.closest ? e.target : null;
+        var g = t && t.closest('.eq'), box = t && t.closest('.eq-hitbox'), tip = t && t.closest('.eq-tip');
+        v.gesture = { type: 'one', sx: C.cX(e), sy: C.cY(e), lx: C.cX(e), ly: C.cY(e), moved: false, g: g, box: !!box, tip: !!tip };
+        if (box) v.gesture.o0 = { x: parseFloat(g.dataset.ox), y: parseFloat(g.dataset.oy) };
+      } else if (ids.length === 2) {
+        var a = v.ptrs[ids[0]], b = v.ptrs[ids[1]];
+        if (v.gesture && v.gesture.g && v.gesture.moved) drawMarks(v);
+        if (v.gesture && v.gesture.type === 'path') C.clearPath(v);
+        v.gesture = { type: 'pinch', d0: dist(a, b), z0: v.z };
+      }
+    });
+    el.addEventListener('pointermove', function (e) {
+      if (!v.ptrs[e.pointerId]) return;
+      v.ptrs[e.pointerId] = { x: C.cX(e), y: C.cY(e) };
+      var g = v.gesture; if (!g) return;
+      var r = C.rectOf(el);
+      if (g.type === 'pinch') {
+        var ids = Object.keys(v.ptrs); if (ids.length < 2) return;
+        var a = v.ptrs[ids[0]], b = v.ptrs[ids[1]];
+        C.zoomAt(v, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top, g.z0 * dist(a, b) / g.d0);
+        g.z0 = v.z; g.d0 = dist(a, b);
+        return;
+      }
+      if (g.type === 'path') {
+        var last = g.scr[g.scr.length - 1], sp = { x: C.cX(e) - r.left, y: C.cY(e) - r.top }, step = Math.hypot(sp.x - last.x, sp.y - last.y);
+        if (step < 3) return;
+        g.len += step; g.scr.push(sp); g.pts.push(C.toRatio(v, C.cX(e), C.cY(e)));
+        C.drawPath(v, g.scr);
+        return;
+      }
+      if (g.type !== 'one') return;
+      if (!g.moved && Math.hypot(C.cX(e) - g.sx, C.cY(e) - g.sy) > (e.pointerType === 'touch' ? C.TAP_SLOP_TOUCH : C.TAP_SLOP)) g.moved = true;
+      if (!g.moved) return;
+      var row = g.g && S.equips.find(function (x) { return x.id === g.g.getAttribute('data-id'); });
+      if (g.box && row) { // 박스 끌기: 화살표 끝은 고정, 연결선만 바뀜
+        var u = C.unitPx(v), no = { x: g.o0.x + (C.cX(e) - g.sx) / u, y: g.o0.y + (C.cY(e) - g.sy) / u };
+        g.cur = no; replaceMark(v, g, buildMark(v, row, no));
+      } else if (g.tip && row) { // 화살표 끝 끌기: 마킹 전체 이동 (미리보기)
+        var q = C.toRatio(v, C.cX(e), C.cY(e));
+        g.tipAt = { x: clamp01(q.x), y: clamp01(q.y) }; replaceMark(v, g, buildMark(v, row, null, g.tipAt));
+      } else if (!g.g) {
+        v.tx += C.cX(e) - g.lx; v.ty += C.cY(e) - g.ly; C.apply(v);
+      }
+      g.lx = C.cX(e); g.ly = C.cY(e);
+    });
+    function end(e) {
+      if (!v.ptrs[e.pointerId]) return;
+      delete v.ptrs[e.pointerId];
+      var g = v.gesture, left = Object.keys(v.ptrs).length;
+      if (g && g.type === 'pinch') { v.gesture = left ? { type: 'idle' } : null; return; }
+      if (g && g.type === 'path') {
+        v.gesture = null;
+        if (e.type === 'pointercancel') { C.clearPath(v); return; }
+        finishPath(v, g.pts, g.len);
+        return;
+      }
+      if (!g || g.type !== 'one') { if (!left) v.gesture = null; return; }
+      v.gesture = null;
+      if (e.type === 'pointercancel') { if (g.g) drawMarks(v); return; }
+      var id = g.g && g.g.getAttribute('data-id'), row = id && S.equips.find(function (x) { return x.id === id; });
+      if (g.moved && g.box && row && g.cur) { // 박스 위치 저장. 직접 옮긴 박스는 이후 자동 조정하지 않는다
+        var o = r2(g.cur);
+        ui.guard(function () { return S.updateEquip(id, { bx: o.x, by: o.y, boxManual: true }); })();
+        return;
+      }
+      if (g.moved && g.tip && row && g.tipAt) { // 조사 위치 이동 저장 (직접 옮긴 박스가 아니면 새 자리에서 자동 배치)
+        var mp = { x: r4(g.tipAt.x), y: r4(g.tipAt.y) }, ml = autoLayout(v, { e: row, tip: mp, fixed: row.boxManual ? offOf(row) : null });
+        if (!row.boxManual) { mp.bx = ml.off.x; mp.by = ml.off.y; }
+        ui.guard(function () { return S.updateEquips([{ id: id, patch: mp }].concat(ml.others)); })();
+        return;
+      }
+      if (g.moved) return;
+      if (row) { DM.openEquipEditor(id); return; }
+      var q = C.toRatio(v, C.cX(e), C.cY(e));
+      if (q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1) return;
+      if (placing) {
+        var pid = placing.id, pr = S.equips.find(function (x) { return x.id === pid; }), pp = { x: r4(q.x), y: r4(q.y) };
+        cancelPlacing();
+        if (!pr) return;
+        var pl = autoLayout(v, { e: pr, tip: pp, fixed: pr.boxManual ? offOf(pr) : null });
+        if (!pr.boxManual) { pp.bx = pl.off.x; pp.by = pl.off.y; }
+        ui.guard(function () { return S.updateEquips([{ id: pid, patch: pp }].concat(pl.others)); })();
+        return;
+      }
+      if (addMode) {
+        var conf = DM.equipConf(S.project), codes = conf.list.filter(function (x) { return x.checked; }).map(function (x) { return x.code; });
+        if (!codes.length) { ui.toast('[장비 선택]에서 조사할 장비를 1개 이상 체크해 주세요.', 3500); return; }
+        // 번호는 저장 뒤 정해지므로, 배치 계산은 같은 줄 수·비슷한 글자 수의 임시 행으로 한다
+        var np = { x: r4(q.x), y: r4(q.y) }, tmp = { id: '_new', codes: codes, no: S.equips.length + 1 };
+        var nl = autoLayout(v, { e: tmp, tip: np });
+        np.bx = nl.off.x; np.by = nl.off.y; np.codes = codes;
+        ui.guard(function () { return S.addEquip(np, nl.others).then(function (row2) { ui.toast('No.' + row2.no + ' (' + DM.equipLabels(row2).join('·') + ') 추가 · 박스를 누르면 편집'); }); })();
+      }
+    }
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('wheel', function (e) {
+      if (!v.ready) return;
+      e.preventDefault();
+      var r = C.rectOf(el);
+      C.zoomAt(v, C.cX(e) - r.left, C.cY(e) - r.top, v.z * Math.pow(1.0015, -e.deltaY));
+    }, { passive: false });
+  }
+  function replaceMark(v, g, n) { if (g.g.parentNode) { g.g.parentNode.replaceChild(n, g.g); n.classList.add('drag'); g.g = n; } }
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) || 1; }
+
+  /* ---------- 경로 재정렬 (결함 위치도와 같음) ---------- */
+  function startPath() {
+    cancelAll();
+    pathMode = { unlayer: ui.pushLayer(function () { cancelPath(); }) };
+    rerender();
+  }
+  function cancelPath(silent) {
+    if (!pathMode) return;
+    var u = pathMode.unlayer; pathMode = null; if (u) u();
+    if (V) C.clearPath(V);
+    if (!silent) rerender();
+  }
+  function finishPath(v, pts, len) {
+    var floor = S.project.activeFloor, rows = floorRows().filter(hasXY);
+    if (len < 30 || pts.length < 2) { C.clearPath(v); ui.toast('선을 조금 더 길게 그어 주세요.'); return; }
+    if (!rows.length) { C.clearPath(v); ui.toast('이 층에 마킹이 없습니다.'); return; }
+    var order = C.pathOrder(v, pts, rows).map(function (o) { return o.id; });
+    var before = rows.map(function (e) { return e.id + ':' + e.no; }).join(',');
+    v.svg.classList.add('fade');
+    setTimeout(function () { C.clearPath(v); }, 1200);
+    var u = pathMode && pathMode.unlayer; pathMode = null; if (u) u();
+    ui.guard(function () {
+      return S.reorderEquipFloor(floor, order).then(function () {
+        var after = floorRows().filter(hasXY).map(function (e) { return e.id + ':' + e.no; }).join(',');
+        ui.toast(before === after ? '이미 경로 순서와 같습니다.' : '경로 순서로 마킹 ' + rows.length + '건의 번호를 다시 매겼습니다. 실행 취소 가능', 3500);
+      });
+    })();
+  }
+
+  /* ---------- 위치 미지정 행 배치 ---------- */
+  function openUnplaced(list) {
+    var s = ui.sheet('위치 미지정 장비조사 (' + list.length + '건)', h('div', { class: 'pick-list' }, list.map(function (e) {
+      return h('button', { class: 'pick', onclick: function () { s.close(); addMode = false; startPlacing(e.id, 'No.' + e.no + ' (' + DM.equipLabels(e).join('·') + ')'); } },
+        DM.equipBadge(e), h('span', null, [e.member && e.member !== '-' ? e.member : '', e.gridCol, e.remark].filter(Boolean).join(' · ') || '(정보 없음)'));
+    })));
+  }
+  function startPlacing(id, label) {
+    cancelPlacing();
+    placing = { id: id, label: label };
+    placing.unlayer = ui.pushLayer(function () { cancelPlacing(); rerender(); });
+    rerender();
+  }
+  function cancelPlacing() { if (placing) { var u = placing.unlayer; placing = null; if (u) u(); } }
+  function cancelAll() { cancelPlacing(); cancelPath(true); addMode = false; }
+  function rerender() { if (DM.activeTab && DM.activeTab() === 'eplan') render(document.getElementById('main')); }
+
+  function removePlan() {
+    var f = S.project.activeFloor;
+    return ui.confirm(f + ' 장비조사 전용 도면을 삭제할까요? 결함 위치도 도면이 있으면 그 도면으로 돌아갑니다. 마킹 위치는 그대로 남습니다.', '삭제', true).then(function (ok) {
+      if (ok) { V = null; return S.setPlan(f, null, 'equip'); }
+    });
+  }
+
+  DM.registerTab({ id: 'eplan', label: '장비위치도', order: 5, render: render, leave: function () { cancelPlacing(); cancelPath(true); } });
+  DM.equipPlan = { autoLayout: function (t) { return autoLayout(V, t); }, sizeOf: sizeOf }; // 테스트용
+})(window.DM = window.DM || {});

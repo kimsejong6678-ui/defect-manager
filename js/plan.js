@@ -1,0 +1,615 @@
+/* 위치도 탭: 층별 도면(PDF/이미지) 위에 결함을 마킹한다.
+   - 도면은 이미지 Blob 으로 저장(project.plans[층].base = imageId). PDF 는 pdf.js 로 고해상도 PNG 로 변환해 저장.
+   - 마커 좌표는 도면 대비 0~1 비율(d.x, d.y). 결함 행(결함조사지)과 같은 데이터다.
+   - 조작: 한 손가락 끌기=이동, 두 손가락=확대/축소, 마커 누르기=편집, [마킹 추가] 켠 상태에서 빈 곳 누르기=새 결함,
+           마커를 끌면 위치 이동. PC: 마우스 휠 확대. */
+(function (DM) {
+  'use strict';
+  var h = DM.h, S = DM.store, ui = DM.ui;
+  var TAP_SLOP = 8;          // 이 거리(px) 이하로 움직이면 '누르기' (마우스)
+  var TAP_SLOP_TOUCH = 12;   // 터치
+  var MAX_PIXELS = 40e6;     // 변환 캔버스 최대 픽셀 수(메모리 보호)
+  var V = null;              // 현재 뷰어 상태 (탭을 다시 그려도 확대/위치 유지)
+  var addMode = false, placing = null; // placing: { id, unlayer } 위치 미지정 결함 배치 중
+
+  /* ---------- pdf.js ---------- */
+  var pdfLibP = null;
+  function libUrl(p) { return new URL('lib/pdfjs/' + p, document.baseURI).href; }
+  function loadPdfJs() {
+    if (!pdfLibP) {
+      pdfLibP = import(libUrl('pdf.min.mjs')).then(function (lib) {
+        lib.GlobalWorkerOptions.workerSrc = libUrl('pdf.worker.min.mjs');
+        return lib;
+      }).catch(function (e) { pdfLibP = null; throw new Error('PDF 모듈을 불러오지 못했습니다: ' + (e.message || e)); });
+    }
+    return pdfLibP;
+  }
+  function openPdf(file) {
+    return Promise.all([loadPdfJs(), file.arrayBuffer()]).then(function (r) {
+      var task = r[0].getDocument({
+        data: new Uint8Array(r[1]),
+        cMapUrl: libUrl('cmaps/'), cMapPacked: true,          // 한글 등 CJK 글꼴
+        standardFontDataUrl: libUrl('standard_fonts/'), wasmUrl: libUrl('wasm/'), iccUrl: libUrl('iccs/'),
+        isEvalSupported: false, enableXfa: false,
+      });
+      return task.promise.then(function (doc) { doc.__task = task; return doc; });
+    }).catch(function (e) {
+      if (e && e.name === 'PasswordException') throw new Error('암호가 걸린 PDF는 열 수 없습니다.');
+      if (e && /Invalid PDF/i.test(e.message || '')) throw new Error('PDF 파일이 손상되었거나 형식이 올바르지 않습니다.');
+      throw e;
+    });
+  }
+  // 문서 닫기(워커 메모리 해제). pdf.js 버전에 따라 destroy 위치가 다르다.
+  function closePdf(doc) {
+    try {
+      if (doc.__task && doc.__task.destroy) doc.__task.destroy();
+      else if (doc.destroy) doc.destroy();
+    } catch (e) { /* 닫기 실패는 무시 (이미 닫힘) */ }
+  }
+  // PDF 한 페이지 → 장변 maxEdge px PNG (선 도면은 PNG 가 JPEG 보다 선명하고 용량도 작다)
+  function renderPdfPage(doc, pageNo, maxEdge) {
+    return doc.getPage(pageNo).then(function (page) {
+      var v1 = page.getViewport({ scale: 1 });
+      var scale = maxEdge / Math.max(v1.width, v1.height);
+      if (v1.width * v1.height * scale * scale > MAX_PIXELS) scale = Math.sqrt(MAX_PIXELS / (v1.width * v1.height));
+      var vp = page.getViewport({ scale: scale });
+      var c = document.createElement('canvas');
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+      var ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      // intent 'print': 화면 갱신 타이머(requestAnimationFrame) 없이 한 번에 그린다.
+      // (기본 'display' 는 앱이 가려지거나 화면이 꺼지면 변환이 멈춘다)
+      return page.render({ canvasContext: ctx, viewport: vp, background: 'white', intent: 'print' }).promise.then(function () {
+        page.cleanup();
+        return c;
+      });
+    });
+  }
+  function canvasToBlob(c, type, q) {
+    return new Promise(function (res, rej) { c.toBlob(function (b) { b ? res(b) : rej(new Error('도면 변환에 실패했습니다. 설정에서 도면 해상도를 낮춰 보세요.')); }, type, q); });
+  }
+  function thumbOf(c) {
+    var s = 320 / Math.max(c.width, c.height), t = document.createElement('canvas');
+    t.width = Math.max(1, Math.round(c.width * s)); t.height = Math.max(1, Math.round(c.height * s));
+    var x = t.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, t.width, t.height); x.imageSmoothingQuality = 'high';
+    x.drawImage(c, 0, 0, t.width, t.height);
+    return canvasToBlob(t, 'image/jpeg', 0.7);
+  }
+
+  /* ---------- 도면 불러오기 ---------- */
+  // kind: 'base' = 결함 위치도 도면, 'equip' = 장비조사 위치도 도면
+  function pickPlanFile(kind) {
+    [].slice.call(document.querySelectorAll('input.plan-file')).forEach(function (n) { n.remove(); });
+    var inp = h('input', { type: 'file', accept: 'application/pdf,.pdf,image/*', class: 'hidden plan-file' });
+    document.body.appendChild(inp);
+    inp.addEventListener('change', function () {
+      var f = inp.files && inp.files[0]; inp.remove();
+      if (f) ui.guard(function () { return importPlan(f, kind); })();
+    });
+    inp.click();
+  }
+  function isPdf(f) { return f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''); }
+  function isCad(f) { return /\.(dwg|dxf|dws|dwt|dwf)$/i.test(f.name || ''); }
+
+  function importPlan(file, kind) {
+    kind = kind === 'equip' ? 'equip' : 'base';
+    var floor = S.project.activeFloor, pid = S.project.id;
+    if (isCad(file)) throw new Error('CAD 파일(DWG/DXF 등)은 바로 열 수 없습니다. CAD에서 PDF로 내보낸 뒤 불러와 주세요.');
+    var note = h('div', { class: 'toast sticky' }, '도면을 여는 중…'); document.body.appendChild(note);
+    function done() { note.remove(); }
+    var job;
+    if (isPdf(file)) {
+      job = openPdf(file).then(function (doc) {
+        var n = doc.numPages;
+        var pick = n === 1 ? Promise.resolve(1) : ui.prompt('페이지 선택 (1~' + n + ')', '1', '이 층에 쓸 페이지 번호').then(function (v) {
+          if (v == null) return null;
+          var k = parseInt(v, 10);
+          if (!(k >= 1 && k <= n)) throw new Error('1~' + n + ' 사이의 페이지 번호를 입력해 주세요.');
+          return k;
+        });
+        return pick.then(function (k) {
+          if (!k) { closePdf(doc); return null; }
+          note.textContent = '도면을 고해상도로 변환하는 중… (' + k + '/' + n + '쪽)';
+          return renderPdfPage(doc, k, S.settings.planMaxEdge).then(function (c) {
+            note.textContent = '도면을 저장하는 중…';
+            return Promise.all([canvasToBlob(c, 'image/png'), thumbOf(c)]).then(function (b) {
+              var rec = { id: DM.uid('img_'), projectId: pid, kind: 'plan', blob: b[0], thumb: b[1], w: c.width, h: c.height, bytes: b[0].size, createdAt: Date.now(), source: { name: file.name, page: k, pages: n } };
+              c.width = c.height = 0;
+              return rec;
+            });
+          }).then(function (rec) { closePdf(doc); return rec; }, function (e) { closePdf(doc); throw e; });
+        }, function (e) { closePdf(doc); throw e; });
+      });
+    } else {
+      job = DM.photos.prepare(file, pid, 'plan').then(function (rec) { rec.source = { name: file.name }; return rec; });
+    }
+    return job.then(function (rec) {
+      if (!rec) { done(); return; }
+      done();
+      return S.setPlan(floor, rec, kind).then(function () { ui.toast(floor + (kind === 'equip' ? ' 장비조사' : '') + ' 도면을 저장했습니다. (' + rec.w + '×' + rec.h + ')'); });
+    }, function (e) { done(); throw e; });
+  }
+
+  /* ---------- 뷰어 ---------- */
+  function planOf(floor) { var p = S.project.plans && S.project.plans[floor]; return p && p.base; }
+
+  function render(el) {
+    el.textContent = '';
+    if (!S.project) { el.appendChild(h('div', { class: 'empty' }, h('p', null, '열려 있는 프로젝트가 없습니다.'), h('p', { class: 'sub' }, '홈에서 프로젝트를 만들거나 열어 주세요.'))); return; }
+    var p = S.project, floor = p.activeFloor, imgId = planOf(floor);
+    var rows = S.defects.filter(function (d) { return d.floor === floor; });
+    var unplaced = rows.filter(function (d) { return !hasXY(d); });
+
+    var fr = DM.takeFocus && DM.takeFocus('plan');
+    if (fr) pendingFocus = fr;
+    el.appendChild(h('div', { class: 'toolbar' },
+      h('button', { class: 'btn jump', onclick: function () { cancelPlacing(); DM.go('sheet'); } }, '‹ 결함표로 가기'),
+      h('select', { class: 'inp', 'aria-label': '층 선택', value: floor, onchange: ui.guard(function (e) { cancelPlacing(); cancelPath(true); V = null; return S.setActiveFloor(e.target.value); }) },
+        p.floors.map(function (f) { return h('option', { value: f }, f); })),
+      // 자주 쓰는 버튼을 앞에 (좁은 화면에서는 한 줄로 옆으로 밀어서 봄)
+      imgId ? h('button', { class: 'btn' + (addMode ? ' primary on' : ''), 'aria-pressed': addMode ? 'true' : 'false', onclick: function () { addMode = !addMode; cancelPlacing(); cancelPath(true); render(el); } }, addMode ? '마킹 추가 켜짐' : '마킹 추가') : null,
+      imgId && unplaced.length ? h('button', { class: 'btn', onclick: function () { openUnplaced(unplaced); } }, '위치 미지정 ' + unplaced.length + '건') : null,
+      imgId ? h('button', { class: 'btn' + (pathMode ? ' primary on' : ''), 'aria-pressed': pathMode ? 'true' : 'false', onclick: function () { if (pathMode) cancelPath(); else startPath(); } }, pathMode ? '경로 재정렬 (취소)' : '경로 재정렬') : null,
+      imgId ? h('button', { class: 'btn ghost', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '실행 취소') : null,
+      h('button', { class: 'btn', onclick: function () { cancelPlacing(); cancelPath(true); DM.openFloorManager(); } }, '층 관리'),
+      h('button', { class: 'btn' + (imgId ? '' : ' primary'), onclick: function () { pickPlanFile('base'); } }, imgId ? '도면 바꾸기' : '이 층 도면 불러오기'),
+      imgId ? h('button', { class: 'btn ghost wide-only', onclick: function () { if (V) { fit(V); apply(V); } } }, '전체 보기') : null,
+      imgId ? h('button', { class: 'btn ghost danger-text', onclick: ui.guard(removePlan) }, '도면 삭제') : null));
+
+    if (!imgId) {
+      if (pendingFocus) { pendingFocus = null; ui.toast(floor + ' 도면이 없어 위치를 보여 줄 수 없습니다. 먼저 도면을 불러와 주세요.', 4000); }
+      el.appendChild(h('div', { class: 'empty' },
+        h('p', null, floor + ' 도면이 없습니다.'),
+        h('p', null, h('button', { class: 'btn primary', onclick: function () { DM.floors.pickBulkPdf(); } }, '전체 도면 PDF 불러오기 (쪽마다 층)')),
+        h('p', { class: 'sub' }, '여러 쪽 PDF를 열면 쪽마다 표제란의 도면 이름을 읽어 층으로 만듭니다. 한 층만 넣을 때는 [이 층 도면 불러오기]를 쓰세요. CAD 도면은 PDF로 내보낸 뒤 여세요.'),
+        h('p', { class: 'sub' }, '변환 해상도는 설정 > 도면 해상도에서 바꿀 수 있습니다.')));
+      return;
+    }
+    var hint = pathMode ? '번호를 매길 순서대로 마킹들을 지나가게 선을 그으세요. 손을 떼면 1번부터 재정렬됩니다. (두 손가락: 확대 / 뒤로가기: 취소)'
+      : placing ? '도면에서 ' + placing.label + ' 위치를 누르세요. (뒤로가기: 취소)'
+      : addMode ? '빈 곳을 누르면 새 결함이 추가됩니다. 마커를 끌면 위치가 바뀝니다.'
+        : '마커를 누르면 편집, 끌면 이동합니다. 두 손가락으로 확대하세요.';
+    el.appendChild(h('div', { class: 'plan-hint' + (placing || addMode || pathMode ? ' on' : '') }, hint));
+
+    var key = p.id + '|' + floor + '|' + imgId;
+    if (!V || V.key !== key) V = makeViewer(key, imgId);
+    el.appendChild(V.el);
+    drawMarkers(V, rows);
+    if (V.ready && !V.fitted) fit(V);
+    if (V.ready) { apply(V); applyFocus(V); } // 설정(마킹 크기) 변경 반영 / 결함표에서 온 강조 요청
+  }
+
+  /* 결함표 → 위치도 대조: 그 마킹을 화면 가운데로 확대해 잠시 강조. 위치가 없으면 위치 지정 모드로 */
+  var pendingFocus = null;
+  function applyFocus(v) {
+    var f = pendingFocus; if (!f) return;
+    pendingFocus = null;
+    var d = S.defects.find(function (x) { return x.id === f.id; });
+    if (!d) return;
+    if (f.place || !hasXY(d)) { addMode = false; startPlacing(d.id, 'No.' + d.no + ' ' + (d.typeShape || '')); return; }
+    var r = rectOf(v.el);
+    var z = Math.min(v.maxZ || 50, Math.max(v.z, 60 / v.D)); // 번호 원이 화면에서 60px 이상 보이게
+    v.z = z; v.tx = r.width / 2 - d.x * v.W * z; v.ty = r.height / 2 - d.y * v.H * z;
+    apply(v);
+    var mk = v.marks.querySelector('.mk[data-id="' + d.id + '"]');
+    if (mk) { mk.classList.add('focus'); setTimeout(function () { mk.classList.remove('focus'); }, 2600); }
+  }
+  function hasXY(d) { return typeof d.x === 'number' && typeof d.y === 'number'; }
+
+  // hooks(장비조사 위치도 등 다른 탭에서 재사용): { draw(v) 마킹 그리기, focus(v) 강조 요청 처리, bind(v) 제스처, onApply(v) 확대 변경 시 }
+  function makeViewer(key, imgId, hooks) {
+    hooks = hooks || {
+      draw: function (v) { drawMarkers(v, S.defects.filter(function (d) { return d.floor === S.project.activeFloor; })); },
+      focus: applyFocus, bind: bindGestures,
+    };
+    var v = { key: key, z: 1, tx: 0, ty: 0, W: 0, H: 0, ready: false, fitted: false, ptrs: {}, gesture: null, onApply: hooks.onApply };
+    v.img = h('img', { class: 'plan-img', alt: '도면', draggable: 'false' });
+    v.marks = h('div', { class: 'plan-marks' });
+    v.stage = h('div', { class: 'plan-stage' }, v.img, v.marks);
+    // 경로 재정렬용 선(화면 좌표 오버레이)
+    var NS = 'http://www.w3.org/2000/svg';
+    v.svg = document.createElementNS(NS, 'svg'); v.svg.setAttribute('class', 'plan-path');
+    v.pathEl = document.createElementNS(NS, 'polyline'); v.svg.appendChild(v.pathEl);
+    // 확대·축소 버튼 (두 손가락 확대와 함께 사용). 화면 가운데를 기준으로 1.6배씩
+    function zoomBtn(f) {
+      if (!v.ready) return;
+      var r = rectOf(v.el);
+      zoomAt(v, r.width / 2, r.height / 2, v.z * f);
+    }
+    var zc = h('div', { class: 'zoom-ctl', role: 'group', 'aria-label': '확대 축소' },
+      h('button', { class: 'zbtn', type: 'button', 'aria-label': '확대', onclick: function () { zoomBtn(1.6); } }, '+'),
+      h('button', { class: 'zbtn', type: 'button', 'aria-label': '축소', onclick: function () { zoomBtn(1 / 1.6); } }, '−'),
+      h('button', { class: 'zbtn fit', type: 'button', 'aria-label': '전체 보기', title: '전체 보기', onclick: function () { if (v.ready) { fit(v); apply(v); } } }, '⤢'));
+    v.el = h('div', { class: 'plan-view', tabindex: 0, 'aria-label': '도면 마킹 영역' }, v.stage, v.svg, zc);
+    v.img.onload = function () {
+      v.W = v.img.naturalWidth; v.H = v.img.naturalHeight; v.ready = true;
+      v.stage.style.width = v.W + 'px'; v.stage.style.height = v.H + 'px';
+      fit(v); apply(v); hooks.draw(v);
+      hooks.focus(v);
+    };
+    DM.photos.url(imgId, false).then(function (u) { if (u) v.img.src = u; });
+    hooks.bind(v);
+    // 화면 크기가 바뀌면(폴드 펴기/접기, 회전, 배치 변경): 전체 보기 상태였으면 다시 맞추고, 아니면 보던 곳을 가운데에 유지
+    if (window.ResizeObserver) {
+      v.size = null;
+      new ResizeObserver(function () {
+        var r = rectOf(v.el);
+        if (!r.width || !r.height) return;
+        var old = v.size; v.size = { w: r.width, h: r.height };
+        if (!old || !v.ready || (old.w === r.width && old.h === r.height)) return;
+        var fitZ = Math.min(old.w / v.W, old.h / v.H);
+        if (Math.abs(v.z - fitZ) < fitZ * 0.02) { fit(v); apply(v); return; }
+        v.tx += (r.width - old.w) / 2; v.ty += (r.height - old.h) / 2;
+        var f2 = Math.min(r.width / v.W, r.height / v.H); v.minZ = f2 * 0.5; v.maxZ = Math.max(f2 * 40, 4);
+        apply(v);
+      }).observe(v.el);
+    }
+    return v;
+  }
+  function fit(v) {
+    var r = rectOf(v.el);
+    if (!v.W || !r.width || !r.height) return;
+    v.z = Math.min(r.width / v.W, r.height / v.H);
+    v.tx = (r.width - v.W * v.z) / 2; v.ty = (r.height - v.H * v.z) / 2;
+    v.minZ = v.z * 0.5; v.maxZ = Math.max(v.z * 40, 4);
+    v.fitted = true;
+  }
+  function apply(v) {
+    v.stage.style.transform = 'translate(' + v.tx + 'px,' + v.ty + 'px) scale(' + v.z + ')';
+    // 마킹은 도면 기준 크기(D, 도면 px). 너무 축소해 화면에서 MIN_D_PX 보다 작아질 때만 확대해서 보이게 한다(--mks).
+    if (!v.W) return;
+    v.D = markD(v);
+    v.mks = Math.max(1, MIN_D_PX / (v.D * v.z));
+    v.stage.style.setProperty('--D', v.D + 'px');
+    v.stage.style.setProperty('--mks', String(v.mks));
+    // 누르는 영역은 화면에서 최소 HIT_PX 가 되게 (보이는 크기는 그대로). 마커 안쪽 좌표 1px = 화면 z*mks px
+    var local = HIT_PX / (v.z * v.mks);
+    v.stage.style.setProperty('--hitLb', Math.max(0, (local - v.D) / 2) + 'px');
+    v.stage.style.setProperty('--hitDot', Math.max(v.D * 0.25, (local - v.D * 0.42) / 2) + 'px');
+    v.stage.style.setProperty('--hitLocal', local + 'px'); // 화면 HIT_PX 를 마커 안쪽 좌표로 환산한 값
+    if (v.onApply) v.onApply(v);
+  }
+  // 설정의 글자 크기(화면 전체 CSS zoom)를 바꾸면 터치 좌표·요소 위치는 확대된 화면 px 로 나온다.
+  // 도면 계산(tx·ty·z)은 확대 전 px 기준이므로 여기서 한 번 나눠서 맞춘다.
+  function pageZ() { return parseFloat(document.documentElement.style.zoom) || 1; }
+  function rectOf(el) { var r = el.getBoundingClientRect(), z = pageZ(); return { left: r.left / z, top: r.top / z, width: r.width / z, height: r.height / z }; }
+  function cX(e) { return e.clientX / pageZ(); }
+  function cY(e) { return e.clientY / pageZ(); }
+  var HIT_PX = 44;
+  function unitPx(v) { return v.D * v.z * v.mks; } // 번호 원 지름 1개가 화면에서 몇 px 인지
+  function zoomAt(v, cx, cy, nz) {
+    nz = Math.max(v.minZ || 0.01, Math.min(v.maxZ || 50, nz));
+    v.tx = cx - (cx - v.tx) * nz / v.z; v.ty = cy - (cy - v.ty) * nz / v.z; v.z = nz;
+    apply(v);
+  }
+  function toRatio(v, clientX, clientY) {
+    var r = rectOf(v.el);
+    return { x: (clientX - r.left - v.tx) / v.z / v.W, y: (clientY - r.top - v.ty) / v.z / v.H };
+  }
+
+  /* 마커 디자인 (PC 위치도와 동일): 결함 위치의 채운 점 + 옆의 번호 원(테두리·번호만 범례색, 속은 비움).
+     크기는 CAD 처럼 도면 기준: 번호 원 지름 D = 도면 장변 × 마킹 크기 비율(설정). 확대하면 함께 커진다.
+     아래 기하 값은 모두 'D 단위'(번호 원 지름 = 1). 번호 원 위치는 점 기준 오프셋 d.lox/d.loy (D 단위).
+     d.loManual = true 면 사용자가 직접 옮긴 것이므로 자동 조정하지 않는다. */
+  var MARK_SIZES = { s: 0.008, m: 0.012, l: 0.018 }, MIN_D_PX = 24;
+  var LB_RAD = 0.5, DOT_RAD = 0.21, GAP = 0.08;
+  var DEF_OFF = { x: -(LB_RAD + DOT_RAD + GAP), y: -0.16 }; // 기본: 점의 왼쪽, 살짝 위 (원과 점이 맞닿게)
+  function markD(v) { return (MARK_SIZES[S.settings.markSize] || MARK_SIZES.m) * Math.max(v.W, v.H); }
+  function labelOff(d) {
+    return (typeof d.lox === 'number' && typeof d.loy === 'number') ? { x: d.lox, y: d.loy } : DEF_OFF;
+  }
+  function placeLabel(lb, off) {
+    lb.dataset.ox = off.x; lb.dataset.oy = off.y;
+    lb.style.left = 'calc(var(--D) * ' + (off.x - LB_RAD) + ')'; lb.style.top = 'calc(var(--D) * ' + (off.y - LB_RAD) + ')';
+    // 번호 원이 점에서 떨어져 있으면 점 가장자리 → 원 가장자리로 가는 지시선을 그린다 (붙어 있으면 숨김)
+    var ln = lb.previousSibling && lb.previousSibling.classList && lb.previousSibling.classList.contains('mk-ln') ? lb.previousSibling : null;
+    if (!ln) return;
+    var len = Math.hypot(off.x, off.y), gap = len - LB_RAD - DOT_RAD;
+    if (gap < GAP + 0.12) { ln.style.display = 'none'; return; }
+    var ang = Math.atan2(off.y, off.x);
+    ln.style.display = '';
+    ln.style.left = 'calc(var(--D) * ' + (Math.cos(ang) * DOT_RAD) + ')';
+    ln.style.top = 'calc(var(--D) * ' + (Math.sin(ang) * DOT_RAD) + ')';
+    ln.style.width = 'calc(var(--D) * ' + gap + ')';
+    ln.style.transform = 'rotate(' + ang + 'rad)';
+  }
+
+  /* 번호 원 자동 위치: 같은 층의 다른 번호 원·점과 겹치지 않는 자리를 찾는다.
+     후보: 기본 위치 → 점 둘레 8방향(왼쪽부터 시계방향) → 더 먼 둘레 2단계. 겹침 없는 첫 후보, 없으면 가장 덜 겹치는 후보.
+     새 점이 기존 번호 원 밑에 들어가면 그 기존 원(직접 옮긴 것 제외)도 다시 배치한다. */
+  var DIRS = [[-1, 0], [-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1]];
+  var CANDS = (function () {
+    var r0 = LB_RAD + DOT_RAD + GAP, c = [DEF_OFF];
+    [r0, r0 + 1.05, r0 + 2.1].forEach(function (r) {
+      DIRS.forEach(function (k) { var n = Math.hypot(k[0], k[1]); c.push({ x: k[0] / n * r, y: k[1] / n * r }); });
+    });
+    return c;
+  })();
+  // 같은 층 마킹 목록(D 단위). target: { id, x, y } 새로 찍거나 옮기는 마킹 (id 없으면 새 행)
+  // 배치 계산 단위 = 화면에 실제로 보이는 번호 원 지름 (축소해서 마킹이 확대 표시될 때(--mks) 포함). 지금 화면에서 겹치지 않게 한다.
+  function layoutU(v) { return v.D * (v.mks || 1); }
+  function layoutItems(v, target) {
+    var D = layoutU(v), list = [];
+    S.defects.forEach(function (d) {
+      if (d.floor !== S.project.activeFloor || !hasXY(d) || (target && d.id === target.id)) return;
+      list.push({ id: d.id, p: { x: d.x * v.W / D, y: d.y * v.H / D }, o: labelOff(d), manual: !!d.loManual, o0: labelOff(d) });
+    });
+    if (target) list.push({ id: target.id, p: { x: target.x * v.W / D, y: target.y * v.H / D }, o: DEF_OFF, manual: false, isTarget: true });
+    return list;
+  }
+  function costAt(v, items, it, o) {
+    var c = { x: it.p.x + o.x, y: it.p.y + o.y }, cost = 0, maxX = v.W / layoutU(v), maxY = v.H / layoutU(v);
+    if (c.x < LB_RAD || c.y < LB_RAD || c.x > maxX - LB_RAD || c.y > maxY - LB_RAD) cost += 10; // 도면 밖
+    items.forEach(function (q) {
+      if (q === it) return;
+      cost += Math.max(0, 2 * LB_RAD + GAP - dist2(c, { x: q.p.x + q.o.x, y: q.p.y + q.o.y })); // 다른 번호 원과 겹침
+      cost += Math.max(0, LB_RAD + DOT_RAD + GAP - dist2(c, q.p));                            // 다른 점을 가림
+    });
+    return cost;
+  }
+  function bestOffset(v, items, it) {
+    var best = CANDS[0], bestCost = Infinity;
+    for (var i = 0; i < CANDS.length; i++) {
+      var cost = costAt(v, items, it, CANDS[i]) + i * 1e-4; // 동점이면 기본 위치에 가까운 후보
+      if (cost < 1e-3) return CANDS[i];
+      if (cost < bestCost) { bestCost = cost; best = CANDS[i]; }
+    }
+    return best;
+  }
+  // 반환: { off: 대상의 오프셋, others: [{id, patch}] 다시 배치된 기존 마킹 }
+  function autoLayout(v, target) {
+    if (!v || !v.D) return { off: { x: DEF_OFF.x, y: DEF_OFF.y }, others: [] };
+    var items = layoutItems(v, target), me = items[items.length - 1];
+    me.o = target.fixedOff || bestOffset(v, items, me); // fixedOff: 직접 옮긴 번호 원은 그 위치 유지
+    for (var pass = 0; pass < 3; pass++) { // 기존 마킹 중 겹치게 된 것만 다시 배치 (몇 번 반복해 안정화)
+      var changed = false;
+      items.forEach(function (it) {
+        if (it.isTarget || it.manual || costAt(v, items, it, it.o) < 1e-3) return;
+        var nb = bestOffset(v, items, it);
+        if (nb !== it.o && costAt(v, items, it, nb) < costAt(v, items, it, it.o) - 1e-3) { it.o = nb; changed = true; }
+      });
+      if (!changed) break;
+    }
+    var others = [];
+    items.forEach(function (it) {
+      if (it.isTarget || (it.o.x === it.o0.x && it.o.y === it.o0.y)) return;
+      var o = round2o(it.o); others.push({ id: it.id, patch: { lox: o.x, loy: o.y } });
+    });
+    return { off: round2o(me.o), others: others };
+  }
+  function dist2(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  function round2o(o) { return { x: Math.round(o.x * 100) / 100, y: Math.round(o.y * 100) / 100 }; }
+  function drawMarkers(v, rows) {
+    v.marks.textContent = '';
+    rows.forEach(function (d) {
+      if (!hasXY(d)) return;
+      var c = DM.legendFor(d).hex, lb;
+      v.marks.appendChild(h('div', {
+        class: 'mk', 'data-id': d.id, title: d.no + ' ' + (d.typeShape || ''),
+        style: { left: (d.x * 100) + '%', top: (d.y * 100) + '%', color: c },
+      }, h('div', { class: 'mk-dot', style: { background: c } }),
+        h('div', { class: 'mk-ln', style: { background: c } }),
+        lb = h('div', { class: 'mk-lb', style: { borderColor: c, color: c } }, String(d.no))));
+      placeLabel(lb, labelOff(d));
+    });
+  }
+
+  /* ---------- 제스처 ---------- */
+  function bindGestures(v) {
+    var el = v.el;
+    el.addEventListener('pointerdown', function (e) {
+      if (!v.ready) return;
+      if (e.target.closest && e.target.closest('.zoom-ctl')) return; // 확대 버튼은 도면 조작에서 제외
+      try { el.setPointerCapture(e.pointerId); } catch (_) { /* 이미 끝난 포인터 등: 캡처 없이 진행 */ }
+      v.ptrs[e.pointerId] = { x: cX(e), y: cY(e) };
+      var ids = Object.keys(v.ptrs);
+      if (ids.length === 1 && pathMode) { // 경로 재정렬: 선 긋기 시작 (마커 위에서 시작해도 선)
+        var r0 = rectOf(el);
+        v.gesture = { type: 'path', pts: [toRatio(v, cX(e), cY(e))], scr: [{ x: cX(e) - r0.left, y: cY(e) - r0.top }], len: 0 };
+        drawPath(v, v.gesture.scr);
+        return;
+      }
+      if (ids.length === 1) {
+        var mk = e.target.closest && e.target.closest('.mk'), lb = e.target.closest && e.target.closest('.mk-lb');
+        v.gesture = { type: 'one', sx: cX(e), sy: cY(e), lx: cX(e), ly: cY(e), moved: false, mk: mk, lb: lb, tx0: v.tx, ty0: v.ty };
+        if (lb) { // 번호 원: 손가락이 원 안의 어디를 잡았는지 기억 (끌 때 튀지 않게, D 단위)
+          var a = rectOf(mk), off = curOff(lb), u = unitPx(v);
+          v.gesture.grab = { x: (cX(e) - a.left) / u - off.x, y: (cY(e) - a.top) / u - off.y };
+        }
+      } else if (ids.length === 2) {
+        var a = v.ptrs[ids[0]], b = v.ptrs[ids[1]];
+        if (v.gesture && v.gesture.mk && v.gesture.moved) resetMarker(v.gesture.mk);
+        if (v.gesture && v.gesture.type === 'path') clearPath(v); // 두 손가락이면 긋던 선은 버리고 확대/이동
+        v.gesture = { type: 'pinch', d0: dist(a, b), z0: v.z, moved: true };
+      }
+    });
+    el.addEventListener('pointermove', function (e) {
+      if (!v.ptrs[e.pointerId]) return;
+      v.ptrs[e.pointerId] = { x: cX(e), y: cY(e) };
+      var g = v.gesture; if (!g) return;
+      var r = rectOf(el);
+      if (g.type === 'pinch') {
+        var ids = Object.keys(v.ptrs); if (ids.length < 2) return;
+        var a = v.ptrs[ids[0]], b = v.ptrs[ids[1]];
+        zoomAt(v, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top, g.z0 * dist(a, b) / g.d0);
+        g.z0 = v.z; g.d0 = dist(a, b);
+        return;
+      }
+      if (g.type === 'path') {
+        var last = g.scr[g.scr.length - 1], sp = { x: cX(e) - r.left, y: cY(e) - r.top }, step = Math.hypot(sp.x - last.x, sp.y - last.y);
+        if (step < 3) return;
+        g.len += step; g.scr.push(sp); g.pts.push(toRatio(v, cX(e), cY(e)));
+        drawPath(v, g.scr);
+        return;
+      }
+      if (g.type !== 'one') return;
+      // 손가락은 누르는 동안 조금 흔들리므로 터치는 허용 거리를 넓게 (누르기가 끌기로 바뀌지 않게)
+      if (!g.moved && Math.hypot(cX(e) - g.sx, cY(e) - g.sy) > (e.pointerType === 'touch' ? TAP_SLOP_TOUCH : TAP_SLOP)) g.moved = true;
+      if (!g.moved) return;
+      if (g.lb) { // 번호 원만 끌기 (점은 그대로)
+        var a = rectOf(g.mk), u = unitPx(v);
+        placeLabel(g.lb, { x: (cX(e) - a.left) / u - g.grab.x, y: (cY(e) - a.top) / u - g.grab.y });
+        g.mk.classList.add('drag');
+      } else if (g.mk) { // 마커(점) 끌기: 점과 번호 원이 함께 이동 (미리보기)
+        var q = toRatio(v, cX(e), cY(e));
+        g.mk.style.left = (clamp01(q.x) * 100) + '%'; g.mk.style.top = (clamp01(q.y) * 100) + '%';
+        g.mk.classList.add('drag');
+      } else {
+        v.tx += cX(e) - g.lx; v.ty += cY(e) - g.ly; apply(v);
+      }
+      g.lx = cX(e); g.ly = cY(e);
+    });
+    function end(e) {
+      if (!v.ptrs[e.pointerId]) return;
+      delete v.ptrs[e.pointerId];
+      var g = v.gesture, left = Object.keys(v.ptrs).length;
+      if (g && g.type === 'pinch') { if (!left) v.gesture = null; else v.gesture = { type: 'idle' }; return; }
+      if (g && g.type === 'path') {
+        v.gesture = null;
+        if (e.type === 'pointercancel') { clearPath(v); return; }
+        finishPath(v, g.pts, g.len);
+        return;
+      }
+      if (!g || g.type !== 'one') { if (!left) v.gesture = null; return; }
+      v.gesture = null;
+      if (e.type === 'pointercancel') { if (g.mk) resetMarker(g.mk); return; }
+      var q = toRatio(v, cX(e), cY(e));
+      if (g.lb && g.moved) { // 번호 원 위치 저장 (점 기준, D 단위). 직접 옮긴 것은 이후 자동 조정 안 함
+        var o = round2o(curOff(g.lb));
+        ui.guard(function () { return S.updateDefect(g.mk.getAttribute('data-id'), { lox: o.x, loy: o.y, loManual: true }); })();
+        return;
+      }
+      if (g.mk && g.moved) { // 마커 이동 저장 (번호 원을 직접 옮긴 적이 없으면 새 자리에서 자동 배치)
+        var mid = g.mk.getAttribute('data-id'), md = S.defects.find(function (d) { return d.id === mid; });
+        var mp = { x: round4(clamp01(q.x)), y: round4(clamp01(q.y)) }, ml = autoLayout(v, { id: mid, x: mp.x, y: mp.y, fixedOff: md && md.loManual ? labelOff(md) : null });
+        if (md && !md.loManual) { mp.lox = ml.off.x; mp.loy = ml.off.y; }
+        ui.guard(function () { return S.updateDefects([{ id: mid, patch: mp }].concat(ml.others)); })();
+        return;
+      }
+      if (g.moved) return;
+      if (g.mk) { DM.openDefectEditor(g.mk.getAttribute('data-id')); return; }
+      if (q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1) return; // 도면 밖
+      if (placing) {
+        var id = placing.id, pp = { x: round4(q.x), y: round4(q.y) }, pd = S.defects.find(function (d) { return d.id === id; });
+        cancelPlacing();
+        var pl = autoLayout(v, { id: id, x: pp.x, y: pp.y });
+        if (pd && !pd.loManual) { pp.lox = pl.off.x; pp.loy = pl.off.y; }
+        ui.guard(function () { return S.updateDefects([{ id: id, patch: pp }].concat(pl.others)); })();
+        return;
+      }
+      if (addMode) {
+        var np = { x: round4(q.x), y: round4(q.y) }, nl = autoLayout(v, { id: null, x: np.x, y: np.y });
+        np.lox = nl.off.x; np.loy = nl.off.y;
+        ui.guard(function () { return S.addDefect(np, nl.others).then(function (d) { DM.openDefectEditor(d.id); }); })();
+      }
+    }
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('wheel', function (e) {
+      if (!v.ready) return;
+      e.preventDefault();
+      var r = rectOf(el);
+      zoomAt(v, cX(e) - r.left, cY(e) - r.top, v.z * Math.pow(1.0015, -e.deltaY));
+    }, { passive: false });
+  }
+  function curOff(lb) { return { x: parseFloat(lb.dataset.ox), y: parseFloat(lb.dataset.oy) }; }
+  function resetMarker(mk) { mk.classList.remove('drag'); if (V) drawMarkers(V, S.defects.filter(function (d) { return d.floor === S.project.activeFloor; })); }
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) || 1; }
+  function clamp01(n) { return Math.max(0, Math.min(1, n)); }
+  function round4(n) { return Math.round(n * 10000) / 10000; }
+
+  /* ---------- 경로 재정렬 ----------
+     선을 그으면 이 층의 모든 마킹을 '선 위에 가장 가까운 점의 진행 거리' 순서로 정렬해 1번부터 다시 매긴다.
+     번호는 행 순서(seq)로 정해지므로(S.reorderFloor → DM.renumber) 결함표 No 와 그대로 일치한다.
+     위치 미지정 행은 마킹 뒤에 기존 순서대로 붙는다. '같은 층 내 위치별 번호 분리'가 켜져 있으면 천장/그 외 각각 경로 순서. */
+  var pathMode = null; // { unlayer }
+  function startPath() {
+    cancelPlacing(); addMode = false;
+    pathMode = { unlayer: ui.pushLayer(function () { cancelPath(); }) }; // 뒤로가기로 취소
+    rerender();
+  }
+  function cancelPath(silent) {
+    if (!pathMode) return;
+    var u = pathMode.unlayer; pathMode = null; if (u) u();
+    if (V) clearPath(V);
+    if (!silent) rerender();
+  }
+  function drawPath(v, scr) {
+    v.pathEl.setAttribute('points', scr.map(function (p) { return p.x + ',' + p.y; }).join(' '));
+    v.svg.classList.remove('fade');
+  }
+  function clearPath(v) { v.pathEl.setAttribute('points', ''); }
+  // 각 마킹을 경로에 투영: 경로 시작부터 가장 가까운 지점까지의 거리(t)와 경로까지의 거리(dist), 도면 px 기준
+  function pathOrder(v, ratioPts, rows) {
+    var P = ratioPts.map(function (p) { return { x: p.x * v.W, y: p.y * v.H }; });
+    var cum = [0];
+    for (var i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y));
+    return rows.map(function (d) {
+      var q = { x: d.x * v.W, y: d.y * v.H }, best = { t: 0, dist: Infinity };
+      for (var k = 1; k < P.length; k++) {
+        var a = P[k - 1], b = P[k], dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
+        var u = L2 ? Math.max(0, Math.min(1, ((q.x - a.x) * dx + (q.y - a.y) * dy) / L2)) : 0;
+        var px = a.x + u * dx, py = a.y + u * dy, dd = Math.hypot(q.x - px, q.y - py);
+        if (dd < best.dist) best = { t: cum[k - 1] + u * Math.sqrt(L2), dist: dd };
+      }
+      return { id: d.id, t: best.t, dist: best.dist };
+    }).sort(function (a, b) { return a.t - b.t || a.dist - b.dist; });
+  }
+  function finishPath(v, ratioPts, scrLen) {
+    var floor = S.project.activeFloor;
+    var rows = S.defects.filter(function (d) { return d.floor === floor && hasXY(d); });
+    if (scrLen < 30 || ratioPts.length < 2) { clearPath(v); ui.toast('선을 조금 더 길게 그어 주세요.'); return; }
+    if (!rows.length) { clearPath(v); ui.toast('이 층에 마킹이 없습니다.'); return; }
+    var order = pathOrder(v, ratioPts, rows).map(function (o) { return o.id; });
+    var before = rows.map(function (d) { return d.id + ':' + d.no; }).join(',');
+    v.svg.classList.add('fade');
+    setTimeout(function () { clearPath(v); }, 1200);
+    var u = pathMode && pathMode.unlayer; pathMode = null; if (u) u();
+    ui.guard(function () {
+      return S.reorderFloor(floor, order).then(function () {
+        var after = S.defects.filter(function (d) { return d.floor === floor && hasXY(d); }).map(function (d) { return d.id + ':' + d.no; }).join(',');
+        var split = S.project.settings.splitByLocation ? ' (천장/그 외 위치는 각각 번호)' : '';
+        ui.toast(before === after ? '이미 경로 순서와 같습니다.' : '경로 순서로 마킹 ' + rows.length + '건의 번호를 다시 매겼습니다' + split + '. 실행 취소 가능', 3500);
+      });
+    })();
+  }
+
+  /* ---------- 위치 미지정 결함 배치 ---------- */
+  function openUnplaced(list) {
+    var s = ui.sheet('위치 미지정 결함 (' + list.length + '건)', h('div', { class: 'pick-list' }, list.map(function (d) {
+      var lg = DM.legendFor(d);
+      return h('button', { class: 'pick', onclick: function () {
+        s.close(); addMode = false;
+        startPlacing(d.id, 'No.' + d.no + ' ' + (d.typeShape || ''));
+      } }, h('span', { class: 'badge', style: { background: lg.hex, color: DM.textOn(lg.hex) } }, String(d.no)),
+        h('span', null, (d.typeShape || '(유형 없음)') + ' · ' + (d.member || '') + (d.location && d.location !== '-' ? ' · ' + d.location : '')));
+    })));
+  }
+  function startPlacing(id, label) {
+    cancelPlacing();
+    placing = { id: id, label: label };
+    placing.unlayer = ui.pushLayer(function () { cancelPlacing(); rerender(); }); // 뒤로가기로 취소
+    rerender();
+  }
+  function cancelPlacing() { if (placing) { var u = placing.unlayer; placing = null; if (u) u(); } }
+  function rerender() { if (DM.activeTab && DM.activeTab() === 'plan') render(document.getElementById('main')); }
+
+  function removePlan() {
+    var f = S.project.activeFloor;
+    return ui.confirm(f + ' 도면을 삭제할까요? 마킹 위치(좌표)는 결함 행에 그대로 남습니다.', '삭제', true).then(function (ok) {
+      if (ok) { V = null; return S.setPlan(f, null); }
+    });
+  }
+
+  DM.registerTab({ id: 'plan', label: '결함위치도', order: 3, render: render, leave: function () { cancelPlacing(); cancelPath(true); } });
+  DM.plan = { importPlan: importPlan, loadPdfJs: loadPdfJs }; // 테스트·후속 단계용
+  // 장비조사 위치도(equipplan.js)가 같은 뷰어·확대·도면 불러오기·경로 계산을 쓴다
+  DM.planCore = {
+    makeViewer: makeViewer, fit: fit, apply: apply, zoomAt: zoomAt, toRatio: toRatio, unitPx: unitPx,
+    pickPlanFile: pickPlanFile, pathOrder: pathOrder, drawPath: drawPath, clearPath: clearPath,
+    TAP_SLOP: TAP_SLOP, TAP_SLOP_TOUCH: TAP_SLOP_TOUCH, HIT_PX: HIT_PX,
+    rectOf: rectOf, cX: cX, cY: cY,
+  };
+  // 여러 쪽 PDF 일괄 불러오기(floors.js)용
+  DM.pdfTools = { open: openPdf, close: closePdf, render: renderPdfPage, toBlob: canvasToBlob, thumb: thumbOf, isPdf: isPdf, isCad: isCad };
+})(window.DM = window.DM || {});

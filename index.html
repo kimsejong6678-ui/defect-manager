@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#1E293B" />
+<title>결함조사 매니저</title>
+<link rel="stylesheet" href="css/app.css" />
+<!-- 아이폰·브라우저 웹앱(홈 화면에 추가) -->
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="apple-touch-icon" href="icons/icon-180.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="결함조사" />
+<meta name="format-detection" content="telephone=no" />
+</head>
+<body>
+<header class="hdr">
+  <div class="hdr-title"><b>결함조사 매니저</b><span id="hdrProject" class="hdr-sub"></span></div>
+  <span id="pill" class="pill idle">준비</span>
+</header>
+<div id="banner"></div>
+<main id="main" class="main"></main>
+<nav id="nav" class="nav" aria-label="주 메뉴"></nav>
+<noscript>이 앱은 JavaScript가 필요합니다.</noscript>
+<script src="js/model.js"></script>
+<script src="js/db.js"></script>
+<script src="js/photos.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/store.js"></script>
+<script src="js/btlink.js"></script>
+<script src="js/sheet.js"></script>
+<script src="js/plan.js"></script>
+<script src="js/floors.js"></script>
+<script src="js/equipsheet.js"></script>
+<script src="js/equipplan.js"></script>
+<script src="js/app.js"></script>
+<script>
+  // 웹앱일 때만 오프라인 저장(서비스 워커). 안드로이드 앱(Capacitor)은 파일이 이미 기기 안에 있으므로 쓰지 않는다.
+  (function () {
+    var C = window.Capacitor, native = C && C.isNativePlatform && C.isNativePlatform();
+    if (!native && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+    }
+  })();
+</script>
+</body>
+</html>
