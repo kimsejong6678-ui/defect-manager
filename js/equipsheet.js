@@ -1,5 +1,5 @@
 /* 장비조사표 탭: 장비조사 위치도의 마킹 1개 = 표 1행 (1:1).
-   No 는 행 순서(seq)로만 매기며(DM.renumberEquips) 건물 전체에서 이어진다. 위치도 박스의 'R3·D3·S3' 의 3 이 이 No 다. */
+   No 는 행 순서(seq)로만 매기며(DM.renumberEquips) 기본은 건물 전체에서 이어지고, '층마다 번호 새로 시작'을 켜면 층별 1번부터. 위치도 박스의 'R3·D3·S3' 의 3 이 이 No 다. */
 (function (DM) {
   'use strict';
   var h = DM.h, S = DM.store, ui = DM.ui;
@@ -44,7 +44,8 @@
       h('button', { class: 'btn ghost', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '실행 취소'),
       h('button', { class: 'btn ghost', disabled: !S._redo.length, onclick: ui.guard(function () { return S.redo(); }) }, '다시 실행')));
     el.appendChild(h('div', { class: 'toolbar sub-bar' },
-      h('span', { class: 'sub' }, floor + ' · ' + rows.length + '건 (전체 ' + S.equips.length + '건, 번호는 층 순서대로 이어짐) · 위치도 마킹 ' + placed + '건',
+      h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!p.settings.equipPerFloor, onchange: ui.guard(function (e) { return S.setEquipPerFloor(e.target.checked); }) }), '층마다 번호 새로 시작 (끄면 건물 전체로 이어짐)'),
+      h('span', { class: 'sub' }, floor + ' · ' + rows.length + '건 (전체 ' + S.equips.length + '건) · 위치도 마킹 ' + placed + '건',
         rows.length - placed ? h('b', { class: 'warn' }, ' · 위치 미지정 ' + (rows.length - placed) + '건') : null),
       h('button', { class: 'btn danger small', disabled: !rows.length, onclick: ui.guard(function () {
         return ui.confirm(floor + ' 장비조사 ' + rows.length + '건을 모두 삭제할까요? (실행 취소 가능)', '삭제', true).then(function (ok) { if (ok) return S.removeEquips(rows.map(function (e) { return e.id; })); });
@@ -191,7 +192,7 @@
       }) }, '저장')]);
   }
 
-  DM.registerTab({ id: 'esheet', label: '장비조사표', order: 4, render: render });
+  DM.registerTab({ id: 'esheet', label: '장비조사표', order: 5, render: render });
   DM.openEquipEditor = openEditor;
   DM.openEquipList = openEquipList;
 })(window.DM = window.DM || {});

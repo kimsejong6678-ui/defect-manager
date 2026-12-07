@@ -57,8 +57,14 @@
   };
 
   // onCancel: [닫기]·바깥 터치·뒤로가기로 닫힐 때 호출 (확인창은 '취소'로 처리)
-  ui.sheet = function (title, body, footer, onCancel) {
-    var back = h('div', { class: 'sheet-back' }), box = h('div', { class: 'sheet', role: 'dialog', 'aria-label': title }), closed = false, unlayer;
+  // opts.side: 넓은 화면에서 오른쪽(왼손잡이 모드면 왼쪽) 세로 패널로 띄운다. 도면이 가리지 않게.
+  ui.sideSheet = function () {
+    var z = parseFloat(document.documentElement.style.zoom) || 1;
+    return window.innerWidth / z >= 640;
+  };
+  ui.sheet = function (title, body, footer, onCancel, opts) {
+    var side = opts && opts.side && ui.sideSheet(), left = side && DM.store && DM.store.settings && DM.store.settings.hand === 'left';
+    var back = h('div', { class: 'sheet-back' + (side ? ' side' + (left ? ' left' : '') : '') }), box = h('div', { class: 'sheet', role: 'dialog', 'aria-label': title }), closed = false, unlayer;
     function close() { if (closed) return; closed = true; unlayer(); back.remove(); }
     function cancel() { if (closed) return; close(); if (onCancel) onCancel(); }
     unlayer = ui.pushLayer(cancel);
@@ -66,6 +72,16 @@
     box.appendChild(h('div', { class: 'sheet-body' }, body));
     if (footer) box.appendChild(h('div', { class: 'sheet-foot' }, footer));
     back.appendChild(box);
+    // 잘못 눌림 방지: 마커를 누르고 손을 뗄 때 창이 열리면, 그 터치의 뒤따르는 mousedown·click 이
+    // 같은 자리의 창 버튼에 떨어진다. 창이 열린 뒤 새로 시작한 터치(pointerdown)가 없으면 잠시 동안 무시한다.
+    var armed = false, born = Date.now();
+    back.addEventListener('pointerdown', function () { armed = true; }, true);
+    ['mousedown', 'mouseup', 'click'].forEach(function (t) {
+      back.addEventListener(t, function (e) {
+        if (armed || e.detail === 0 || Date.now() - born > 800) return; // 키보드·코드로 누른 것, 충분히 지난 뒤는 그대로
+        e.preventDefault(); e.stopPropagation();
+      }, true);
+    });
     back.addEventListener('click', function (e) { if (e.target === back) cancel(); });
     document.body.appendChild(back);
     return { close: close, cancel: cancel, box: box };

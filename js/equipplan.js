@@ -1,5 +1,5 @@
 /* 장비조사 위치도 탭 (PC equipment_cad_ui.py 이식)
-   - 마킹 = 화살표 끝(조사 위치, e.x/e.y 0~1 비율) + 짧은 수평선 + 색 박스(약칭+번호를 한 줄씩: R3 / D3 / S3).
+   - 마킹 = 화살표 끝(조사 위치, e.x/e.y 0~1 비율) + 짧은 수평선 + 박스(흰 바탕, 마킹 색 테두리·글씨. 약칭+번호를 한 줄씩: R3 / D3 / S3).
      화살표 끝은 위치에 고정, 박스를 끌면 긴 연결선만 길이·각도가 바뀐다. 박스는 화살표 쪽 측면에 선이 붙는다.
    - 장비조사표 행과 1:1. 번호는 행 순서(seq)로만 매긴다(경로 재정렬도 순서만 바꾼다).
    - 도면: 층별 장비조사 전용 도면(plans[층].equip), 없으면 결함 위치도 도면을 함께 쓴다.
@@ -11,10 +11,16 @@
   var V = null, addMode = false, placing = null, pathMode = null, pendingFocus = null;
 
   /* ---------- 마킹 기하 ----------
-     단위: 마킹 단위 u = 결함 번호 원 지름과 같은 D(도면 장변 × 마킹 크기 설정). 저장 값(bx, by)은 u 단위.
+     단위: 마킹 단위 u = 도곽 긴 변 × EQ_UNIT (도곽 기준 고정, 도곽 없으면 그림 장변). 저장 값(bx, by)은 u 단위.
      그릴 때는 글자 최소 크기 문제(안드로이드)를 피하려고 u 를 K=100 으로 키운 좌표로 그리고 화면 배율로 줄인다. */
   var K = 100, LINE_H = 0.92, PAD_Y = 0.24, CHAR_W = 0.44, PAD_X = 0.36, MIN_W = 1.6;
-  var STUB = 0.65, ARROW_L = 0.42, ARROW_W = 0.2, LINE_W = 0.14, FONT = 0.62, TIP_R = 0.26;
+  var STUB = 0.65, ARROW_L = 0.42, ARROW_W = 0.2, LINE_W = 0.14, FONT = 0.62, TIP_R = 0.26, BOX_SW = 0.1;
+  // 마킹 크기는 도곽 기준으로 고정: 단위 u = 도곽 긴 변 × EQ_UNIT. 화면 확대·축소와 함께 똑같이 커지고 작아진다
+  // (축소해도 최소 크기로 키워 보이게 하지 않음). 비율은 임시값 — 현장 도면에 맞춰 조정 예정.
+  var EQ_UNIT = 0.011; // 도곽 긴 변 대비 (도곽이 그림 폭의 약 91% 인 일반 도면에서 그림 장변 × 1.0% 와 같은 크기)
+  // 지시선이 박스 옆면에 붙는 높이 (박스 위에서부터 비율, 0.5 = 가운데)
+  var LEADER_Y = 0.4;
+  function eqU(v) { return EQ_UNIT * C.frameLong(v); }
   function hasXY(e) { return typeof e.x === 'number' && typeof e.y === 'number'; }
   function labelsOf(e) { var l = DM.equipLabels(e); return l.length ? l : ['#' + e.no]; }
   function colorOf(e) { return e.color || DM.equipConf(S.project).color || DM.EQUIP_COLORS[0].hex; }
@@ -27,7 +33,7 @@
   // 지시선: 화살표 끝(0,0) → 꺾임점 → 박스 측면 중앙. 화살표 끝이 박스 중심보다 왼쪽이면 왼쪽 측면에 붙는다.
   function leader(sz, o) {
     var left = 0 < o.x + sz.w / 2;
-    var ax = left ? o.x : o.x + sz.w, ay = o.y + sz.h / 2, ex = ax + (left ? -STUB : STUB);
+    var ax = left ? o.x : o.x + sz.w, ay = o.y + sz.h * LEADER_Y, ex = ax + (left ? -STUB : STUB);
     return { ax: ax, ay: ay, ex: ex, ey: ay };
   }
 
@@ -43,8 +49,9 @@
     if (Math.hypot(L.ex, L.ey) > ARROW_L * 1.2) {
       g.appendChild(svgEl('polygon', { class: 'eq-ar', fill: c, points: [0, 0, (-dx * ARROW_L + px * ARROW_W) * K, (-dy * ARROW_L + py * ARROW_W) * K, (-dx * ARROW_L - px * ARROW_W) * K, (-dy * ARROW_L - py * ARROW_W) * K].join(' ') }));
     }
-    g.appendChild(svgEl('rect', { class: 'eq-box', x: off.x * K, y: off.y * K, width: sz.w * K, height: sz.h * K, fill: c, rx: 6 }));
-    var fg = DM.textOn(c);
+    // 박스: 흰 바탕 + 마킹 색 테두리·글씨 (기본 빨강)
+    g.appendChild(svgEl('rect', { class: 'eq-box', x: off.x * K, y: off.y * K, width: sz.w * K, height: sz.h * K, fill: '#FFFFFF', stroke: c, 'stroke-width': BOX_SW * K, rx: 6 }));
+    var fg = c;
     lb.forEach(function (t, i) {
       var tx = svgEl('text', { x: (off.x + sz.w / 2) * K, y: (off.y + PAD_Y + LINE_H * (i + 0.5)) * K, fill: fg, 'font-size': FONT * K, 'font-weight': 700, 'text-anchor': 'middle', 'dominant-baseline': 'central' });
       tx.textContent = t; g.appendChild(tx);
@@ -60,10 +67,50 @@
     v.layer.setAttribute('width', v.W); v.layer.setAttribute('height', v.H);
     floorRows().forEach(function (e) { if (hasXY(e)) v.layer.appendChild(buildMark(v, e)); });
   }
+  /* 위치도 내보내기(18.21.0): 화면 SVG(buildMark)와 같은 모양을 캔버스에 그린다. 좌표는 u 단위 그대로 */
+  function drawMarksOn(ctx, W, H, frame, rows) {
+    var u = EQ_UNIT * C.frameLong({ W: W, H: H, frame: frame });
+    rows.forEach(function (e) {
+      if (!hasXY(e)) return;
+      var sz = sizeOf(e), off = offOf(e, sz), c = colorOf(e), L = leader(sz, off), lb = labelsOf(e);
+      ctx.save();
+      ctx.translate(e.x * W, e.y * H); ctx.scale(u, u);
+      ctx.strokeStyle = c; ctx.fillStyle = c; ctx.lineWidth = LINE_W; ctx.lineJoin = 'round';
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(L.ex, L.ey); ctx.lineTo(L.ax, L.ay); ctx.stroke();
+      var ang = Math.atan2(-L.ey, -L.ex), dx = Math.cos(ang), dy = Math.sin(ang), px = -dy, py = dx;
+      if (Math.hypot(L.ex, L.ey) > ARROW_L * 1.2) {
+        ctx.beginPath(); ctx.moveTo(0, 0);
+        ctx.lineTo(-dx * ARROW_L + px * ARROW_W, -dy * ARROW_L + py * ARROW_W);
+        ctx.lineTo(-dx * ARROW_L - px * ARROW_W, -dy * ARROW_L - py * ARROW_W);
+        ctx.closePath(); ctx.fill();
+      }
+      var r = 6 / K, x = off.x, y = off.y, w = sz.w, hh = sz.h;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + hh - r); ctx.quadraticCurveTo(x + w, y + hh, x + w - r, y + hh);
+      ctx.lineTo(x + r, y + hh); ctx.quadraticCurveTo(x, y + hh, x, y + hh - r);
+      ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+      ctx.fillStyle = '#FFFFFF'; ctx.fill();
+      ctx.lineWidth = BOX_SW; ctx.strokeStyle = c; ctx.stroke();
+      ctx.fillStyle = c; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      // 캔버스 글꼴은 너무 작은 px 를 못 그리는 경우가 있어 K 배로 키워 그린다
+      ctx.scale(1 / K, 1 / K);
+      ctx.font = '700 ' + (FONT * K) + 'px "Noto Sans KR","Malgun Gothic",system-ui,sans-serif';
+      lb.forEach(function (t, i) { ctx.fillText(t, (x + w / 2) * K, (y + PAD_Y + LINE_H * (i + 0.5)) * K); });
+      ctx.restore();
+    });
+  }
+  // DXF 내보내기(dxf.js)용 마킹 기하: 화살표 끝 기준 u 단위 값 그대로
+  function geom(e) {
+    var sz = sizeOf(e), off = offOf(e, sz), L = leader(sz, off), ang = Math.atan2(-L.ey, -L.ex);
+    return { sz: sz, off: off, L: L, labels: labelsOf(e), color: colorOf(e), arrow: Math.hypot(L.ex, L.ey) > ARROW_L * 1.2,
+      dir: { x: Math.cos(ang), y: Math.sin(ang) }, ARROW_L: ARROW_L, ARROW_W: ARROW_W, PAD_Y: PAD_Y, LINE_H: LINE_H, FONT: FONT };
+  }
+  DM.equipDraw = { drawMarksOn: drawMarksOn, geom: geom, EQ_UNIT: EQ_UNIT };
   function floorRows() { var f = S.project.activeFloor; return S.equips.filter(function (e) { return e.floor === f; }); }
   // 확대가 바뀔 때마다: 박스 배율(--eqS)과 누르는 영역 두께
   function onApply(v) {
-    var s = v.D * v.mks / K, hitK = C.HIT_PX / (v.z * s);
+    var s = eqU(v) / K, hitK = C.HIT_PX / (v.z * s);
     v.stage.style.setProperty('--eqS', String(s));
     v.stage.style.setProperty('--eqSw', Math.max(0, hitK - LINE_H * K - PAD_Y * 2 * K) + 'px');
     v.stage.style.setProperty('--eqTipSw', Math.max(0, hitK - TIP_R * 2 * K) + 'px');
@@ -168,14 +215,14 @@
     });
     return out;
   }
-  // 배치 계산 단위 = 화면에 실제로 보이는 마킹 크기(축소해서 크게 보일 때 포함). 지금 화면에서 겹치지 않게 한다.
-  function U(v) { return v.D * (v.mks || 1); }
+  // 배치 계산 단위 = 마킹 단위 u (도면 기준 고정 크기). 확대와 상관없이 도면 위에서 겹치지 않게 한다.
+  function U(v) { return eqU(v); }
   function r2(o) { return { x: Math.round(o.x * 100) / 100, y: Math.round(o.y * 100) / 100 }; }
   function r4(n) { return Math.round(n * 10000) / 10000; }
   function clamp01(n) { return Math.max(0, Math.min(1, n)); }
   // [겹침 자동 조정]: 이 층의 모든 박스(직접 옮긴 것 포함)를 다시 배치 (PC 와 같음). 실행 취소 가능.
   function arrangeAll() {
-    if (!V || !V.D) return;
+    if (!V || !V.W) return;
     var items = floorRows().filter(hasXY).map(function (e) { var it = itemOf(V, e); it.ghost = true; return it; });
     if (!items.length) { ui.toast('이 층에 마킹이 없습니다.'); return; }
     // 번호 순서대로 하나씩: 먼저 놓인 박스·지시선을 피해 자리를 잡고, 그 뒤 몇 번 다듬는다
@@ -208,6 +255,7 @@
       colorSel,
       imgId ? h('button', { class: 'btn' + (pathMode ? ' primary on' : ''), 'aria-pressed': pathMode ? 'true' : 'false', onclick: function () { if (pathMode) cancelPath(); else startPath(); } }, pathMode ? '경로 재정렬 (취소)' : '경로 재정렬') : null,
       imgId ? h('button', { class: 'btn ghost', onclick: ui.guard(arrangeAll) }, '겹침 자동 조정') : null,
+      imgId ? h('button', { class: 'btn', onclick: function () { cancelAll(); DM.openPlanExport('equip'); } }, '위치도 내보내기') : null,
       h('button', { class: 'btn', onclick: function () { cancelAll(); DM.openFloorManager(); } }, '층 관리'),
       h('button', { class: 'btn' + (imgId ? '' : ' primary'), onclick: function () { C.pickPlanFile('equip'); } }, ids.own ? '도면 바꾸기' : imgId ? '장비용 도면 따로 불러오기' : '도면 불러오기 (PDF·이미지)'),
       ids.own ? h('button', { class: 'btn ghost danger-text', onclick: ui.guard(removePlan) }, '장비 도면 삭제') : null));
@@ -256,7 +304,7 @@
     var e = S.equips.find(function (x) { return x.id === f.id; });
     if (!e) return;
     if (f.place || !hasXY(e)) { addMode = false; startPlacing(e.id, 'No.' + e.no + ' (' + DM.equipLabels(e).join('·') + ')'); return; }
-    var r = C.rectOf(v.el), z = Math.min(v.maxZ || 50, Math.max(v.z, 60 / v.D));
+    var r = C.rectOf(v.el), z = Math.min(v.maxZ || 50, Math.max(v.z, 60 / eqU(v)));
     v.z = z; v.tx = r.width / 2 - e.x * v.W * z; v.ty = r.height / 2 - e.y * v.H * z;
     C.apply(v);
     var g = v.layer.querySelector('.eq[data-id="' + e.id + '"]');
@@ -314,7 +362,7 @@
       if (!g.moved) return;
       var row = g.g && S.equips.find(function (x) { return x.id === g.g.getAttribute('data-id'); });
       if (g.box && row) { // 박스 끌기: 화살표 끝은 고정, 연결선만 바뀜
-        var u = C.unitPx(v), no = { x: g.o0.x + (C.cX(e) - g.sx) / u, y: g.o0.y + (C.cY(e) - g.sy) / u };
+        var u = eqU(v) * v.z, no = { x: g.o0.x + (C.cX(e) - g.sx) / u, y: g.o0.y + (C.cY(e) - g.sy) / u };
         g.cur = no; replaceMark(v, g, buildMark(v, row, no));
       } else if (g.tip && row) { // 화살표 끝 끌기: 마킹 전체 이동 (미리보기)
         var q = C.toRatio(v, C.cX(e), C.cY(e));
@@ -438,6 +486,6 @@
     });
   }
 
-  DM.registerTab({ id: 'eplan', label: '장비위치도', order: 5, render: render, leave: function () { cancelPlacing(); cancelPath(true); } });
+  DM.registerTab({ id: 'eplan', label: '장비위치도', order: 4, render: render, leave: function () { cancelPlacing(); cancelPath(true); } });
   DM.equipPlan = { autoLayout: function (t) { return autoLayout(V, t); }, sizeOf: sizeOf }; // 테스트용
 })(window.DM = window.DM || {});

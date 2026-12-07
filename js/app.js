@@ -29,16 +29,20 @@
       wrap.appendChild(h('div', { class: 'toolbar' },
         h('button', { class: 'btn primary', onclick: ui.guard(function () {
           return ui.prompt('새 프로젝트', '', '현장명 (예: OO빌딩 정밀안전점검)').then(function (n) {
-            if (n != null && n.trim()) return S.createProject(n.trim()).then(function () { go('sheet'); });
+            if (n != null && n.trim()) return S.createProject(n.trim()).then(function () { go('plan'); });
           });
-        }) }, '+ 새 프로젝트')));
+        }) }, '+ 새 프로젝트'),
+        h('button', { class: 'btn', onclick: function () { DM.openRestore(); } }, '백업에서 복원')));
       if (!ps.length) { wrap.appendChild(h('div', { class: 'empty' }, h('p', null, '프로젝트가 없습니다.'), h('p', { class: 'sub' }, '[+ 새 프로젝트]로 현장을 만드세요.'))); return; }
       wrap.appendChild(h('div', { class: 'plist' }, ps.map(function (p) {
         var cur = S.project && S.project.id === p.id;
+        var bk = h('div', { class: 'sub bk-info' }, '');
+        DM.backupInfo(p).then(function (b) { bk.textContent = b.text; if (b.warn) bk.classList.add('warn'); });
         return h('div', { class: 'pcard' + (cur ? ' cur' : '') },
-          h('div', { class: 'pinfo' }, h('b', null, p.name), h('div', { class: 'sub' }, '결함 ' + p.defectCount + '건 · 장비조사 ' + (p.equipCount || 0) + '건 · 층 ' + p.floors.join(', ') + ' · ' + new Date(p.updatedAt).toLocaleString('ko-KR'))),
+          h('div', { class: 'pinfo' }, h('b', null, p.name), h('div', { class: 'sub' }, '결함 ' + p.defectCount + '건 · 장비조사 ' + (p.equipCount || 0) + '건 · 층 ' + p.floors.join(', ') + ' · ' + new Date(p.updatedAt).toLocaleString('ko-KR')), bk),
           h('div', { class: 'pact' },
-            h('button', { class: 'btn ' + (cur ? '' : 'primary'), onclick: ui.guard(function () { return (cur ? Promise.resolve() : S.openProject(p.id)).then(function () { go('sheet'); }); }) }, cur ? '이어서 작업' : '열기'),
+            h('button', { class: 'btn ' + (cur ? '' : 'primary'), onclick: ui.guard(function () { return (cur ? Promise.resolve() : S.openProject(p.id)).then(function () { go('plan'); }); }) }, cur ? '이어서 작업' : '열기'),
+            h('button', { class: 'btn small', onclick: function () { DM.openBackup(p.id, p.name); } }, '백업'),
             h('button', { class: 'btn danger small', onclick: ui.guard(function () {
               return ui.confirm('"' + p.name + '" 프로젝트와 사진을 모두 삭제할까요? 되돌릴 수 없습니다.', '삭제', true).then(function (ok) { if (ok) return S.deleteProject(p.id); });
             }) }, '삭제')));
@@ -68,12 +72,8 @@
         return S.saveSettings({ planMaxEdge: Number(e.target.value) }).then(function () { ui.toast('적용했습니다.'); });
       }) }, PLAN_RES.map(function (o) { return h('option', { value: String(o.v) }, o.label); }))));
 
-    var MARK = [{ v: 's', label: '작게 (도면 장변의 0.8%)' }, { v: 'm', label: '보통 (1.2% · 권장)' }, { v: 'l', label: '크게 (1.8%)' }];
     box.appendChild(h('section', { class: 'card' }, h('h3', null, '위치도 마킹 크기'),
-      h('p', { class: 'sub' }, 'CAD처럼 도면 크기에 비례합니다. 바꾸면 모든 도면의 마킹 크기가 함께 바뀝니다. (번호 원 자동 배치도 이 크기를 기준으로 합니다)'),
-      h('select', { class: 'inp', value: S.settings.markSize || 'm', onchange: ui.guard(function (e) {
-        return S.saveSettings({ markSize: e.target.value }).then(function () { ui.toast('적용했습니다.'); });
-      }) }, MARK.map(function (o) { return h('option', { value: o.v }, o.label); }))));
+      h('p', { class: 'sub' }, '도면의 도곽(테두리)을 자동으로 찾아 그 크기에 맞춰 고정합니다. CAD 위치도와 같은 비율(번호 원 = 도곽 긴 변의 1.91%)이며, 확대·축소하면 도면과 함께 커지고 작아집니다. 도곽이 없는 그림은 그림 전체를 기준으로 합니다.')));
 
     var LAYOUTS = [{ v: 'auto', label: '자동 (화면 크기에 맞춤 · 권장)' }, { v: 'phone', label: '좁은 화면 배치 (버튼 한 줄, 도면 크게)' }, { v: 'wide', label: '넓은 화면 배치 (버튼 모두 펼침)' }];
     var SCALES = [{ v: 0.9, label: '작게 (90%)' }, { v: 1, label: '보통 (100%)' }, { v: 1.1, label: '크게 (110%)' }, { v: 1.2, label: '아주 크게 (120%)' }];
@@ -86,19 +86,34 @@
       h('label', { class: 'fld' }, h('span', null, '글자·버튼 크기'),
         h('select', { class: 'inp', value: String(S.settings.uiScale || 1), onchange: ui.guard(function (e) {
           return S.saveSettings({ uiScale: Number(e.target.value) }).then(function () { applyLayout(); renderActive(); ui.toast('적용했습니다.'); });
-        }) }, SCALES.map(function (o) { return h('option', { value: String(o.v) }, o.label); })))));
+        }) }, SCALES.map(function (o) { return h('option', { value: String(o.v) }, o.label); }))),
+      h('label', { class: 'fld' }, h('span', null, '새 결함 입력창 위치 (넓은 화면)'),
+        h('select', { class: 'inp', value: S.settings.hand === 'left' ? 'left' : 'right', onchange: ui.guard(function (e) {
+          return S.saveSettings({ hand: e.target.value }).then(function () { ui.toast('적용했습니다.'); });
+        }) }, [h('option', { value: 'right' }, '오른쪽 (기본)'), h('option', { value: 'left' }, '왼쪽 (왼손잡이 모드)')])),
+      h('p', { class: 'sub' }, '위치도에서 마킹을 찍은 뒤 나오는 결함 내용 선택창을 화면 옆에 세로로 띄웁니다. 폭이 좁은 화면(폰 세로)에서는 아래에서 올라옵니다.')));
 
     if (DM.bt && DM.bt.available()) {
       var tb = DM.bt.tabletState(), pb = DM.bt.phoneState();
-      box.appendChild(h('section', { class: 'card' }, h('h3', null, '블루투스 연동 (폰 ↔ 태블릿 동시 작업)'),
-        h('p', { class: 'sub' }, '처음 한 번만 안드로이드 설정 → 연결 → 블루투스에서 폰과 태블릿을 페어링하세요. 켜 둔 연동은 앱을 다시 켜도 자동으로 이어집니다.'),
-        h('p', null, h('b', null, '태블릿: '), tb.on ? '받기 켜짐' + (tb.peers.length ? ' · 연결된 폰: ' + tb.peers.join(', ') : ' · 폰 기다리는 중') : '꺼져 있음'),
-        h('p', null, h('b', null, '폰: '), pb.on ? (pb.connected ? pb.name + ' 연결됨' : '태블릿 기다리는 중') + (pb.queued ? ' · 보낼 사진 ' + pb.queued + '장' : '') : '꺼져 있음'),
+      box.appendChild(h('section', { class: 'card' }, h('h3', null, '블루투스 동시 작업 (원본 기기 ↔ 보조 기기)'),
+        h('p', { class: 'sub' }, '원본 기기: 프로젝트를 열고 받기를 켠 기기(데이터가 저장되는 곳). 보조 기기: 원본에 연결해 위치도·목록에서 마킹을 골라 사진을 찍고 내용을 입력하거나, 위치도에 마킹을 추가하는 기기. 폰·태블릿 어느 쪽이든 됩니다. 처음 한 번만 안드로이드 설정 → 연결 → 블루투스에서 두 기기를 페어링하세요. 켜 둔 역할은 앱을 다시 켜도 이어집니다.'),
+        h('p', null, h('b', null, '원본 기기: '), tb.on ? '받기 켜짐' + (tb.peers.length ? ' · 연결된 보조 기기: ' + tb.peers.join(', ') : ' · 보조 기기 기다리는 중') : '꺼져 있음'),
+        h('p', null, h('b', null, '보조 기기: '), pb.on ? (pb.connected ? pb.name + ' 연결됨' : '원본 기다리는 중') + (pb.queued ? ' · 보낼 사진 ' + pb.queued + '장' : '') : '꺼져 있음'),
         h('div', { class: 'toolbar' },
           h('button', { class: 'btn' + (tb.on ? '' : ' primary'), onclick: ui.guard(function () {
             return Promise.resolve(tb.on ? DM.bt.stopTablet() : DM.bt.startTablet()).then(function () { renderActive(); });
-          }) }, tb.on ? '태블릿 받기 끄기' : '이 기기 = 태블릿 (받기 켜기)'),
-          h('button', { class: 'btn' + (pb.on ? '' : ' primary'), onclick: function () { DM.bt.openPhoneMode(); } }, pb.on ? '폰 촬영 모드 열기' : '이 기기 = 폰 (촬영 모드)'))));
+          }) }, tb.on ? '원본 기기 끄기 (받기 끄기)' : '원본 기기로 쓰기 (받기)'),
+          h('button', { class: 'btn' + (pb.on ? '' : ' primary'), onclick: function () { DM.bt.openPhoneMode(); } }, pb.on ? '보조 기기 화면 열기' : '보조 기기로 쓰기 (촬영·입력)'))));
+    }
+    if (DM.cam && DM.cam.available()) {
+      var cs = DM.cam.state();
+      box.appendChild(h('section', { class: 'card' }, h('h3', null, '카메라 폰 연결 (폰: 결함조사 카메라 앱)'),
+        h('p', { class: 'sub' }, '폰에 "결함조사 카메라" 앱을 깔고, 이 기기(태블릿)에서 연결을 켜 두세요. 폰 앱을 열면 자동으로 찾아 붙습니다. 결함 편집창을 열면 폰 화면에 그 번호가 뜨고, 폰에서 셔터를 누르면 1~2초 안에 이 행의 현재 사진으로 저장됩니다. 두 기기 모두 블루투스·와이파이 스위치만 켜 두면 되고, 인터넷·핫스팟은 필요 없습니다.'),
+        h('p', null, h('b', null, '상태: '), cs.on ? '켜짐' + (cs.phones.length ? ' · 연결된 폰: ' + cs.phones.join(', ') : ' · 폰 기다리는 중') : cs.starting ? '켜는 중…' : '꺼져 있음'),
+        h('div', { class: 'toolbar' },
+          h('button', { class: 'btn' + (cs.on ? '' : ' primary'), onclick: ui.guard(function () {
+            return Promise.resolve(cs.on ? DM.cam.stop() : DM.cam.start()).then(function () { renderActive(); });
+          }) }, cs.on ? '카메라 폰 연결 끄기' : '카메라 폰 연결 켜기'))));
     }
 
     var stor = h('div', { class: 'sub' }, '확인 중…');
@@ -112,7 +127,9 @@
       S.project ? h('div', null, h('p', null, h('b', null, S.project.name)),
         h('button', { class: 'btn', onclick: ui.guard(function () {
           return ui.prompt('프로젝트 이름', S.project.name).then(function (n) { if (n != null && n.trim()) { S.project.name = n.trim(); return S.saveProject().then(renderActive); } });
-        }) }, '이름 변경')) : h('p', { class: 'sub' }, '열린 프로젝트 없음')));
+        }) }, '이름 변경'),
+        h('button', { class: 'btn', onclick: function () { DM.openBackup(S.project.id, S.project.name); } }, '이 프로젝트 백업')) : h('p', { class: 'sub' }, '열린 프로젝트 없음'),
+      h('p', { class: 'sub' }, '백업 파일 하나에 조사표·위치도·사진·도면이 모두 들어갑니다. 다른 기기나 앱을 다시 깐 뒤에는 홈 → [백업에서 복원].')));
     box.appendChild(h('section', { class: 'card' }, h('h3', null, '정보'), h('p', { class: 'sub' }, '결함조사 매니저 모바일 v' + DM.VERSION + ' · 모든 데이터는 이 기기에만 저장됩니다.')));
   }
   function paintStorage(el, e) {
@@ -205,7 +222,6 @@
       tb.classList.toggle('more-r', over && tb.scrollLeft + tb.clientWidth < tb.scrollWidth - 2);
     });
   }
-  DM.applyLayout = applyLayout;
   function paintStatus(st) {
     var pill = document.getElementById('pill'), ban = document.getElementById('banner');
     var t = { saved: '저장됨', saving: '저장 중…', error: '저장 실패', idle: '준비' }[st.state] || '';
@@ -239,6 +255,7 @@
       if (!S.project && ['sheet', 'plan', 'esheet', 'eplan'].indexOf(active) >= 0) active = 'home';
       renderNav(); renderActive();
       if (DM.bt) DM.bt.autoStart(); // 켜 두었던 블루투스 연동(태블릿 받기 / 폰 촬영 모드) 다시 켜기
+      if (DM.cam) DM.cam.autoStart(); // 켜 두었던 카메라 폰 연결 다시 켜기
     }).catch(function (e) {
       document.getElementById('main').appendChild(h('div', { class: 'banner-err' }, '저장소를 열 수 없습니다: ' + DM.describeError(e)));
     });
@@ -268,5 +285,4 @@
     return tab === 'plan' || tab === 'eplan' ? r : r.id;
   };
   DM.activeTab = function () { return active; };
-  DM.back = back;
 })(window.DM = window.DM || {});

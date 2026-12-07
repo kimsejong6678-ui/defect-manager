@@ -13,15 +13,17 @@
     var v = d[key]; return v == null || v === '' ? '' : String(v);
   }
 
+  var onlySpecial = false; // '특이결함만 보기' (이 화면에서만, 저장 안 함)
   function render(el) {
     el.textContent = '';
     if (!S.project) { el.appendChild(h('div', { class: 'empty' }, h('p', null, '열려 있는 프로젝트가 없습니다.'), h('p', { class: 'sub' }, '홈에서 프로젝트를 만들거나 열어 주세요.'))); return; }
     var p = S.project, floor = p.activeFloor, cols = visibleCols();
-    var rows = S.defects.filter(function (d) { return d.floor === floor; });
+    var allRows = S.defects.filter(function (d) { return d.floor === floor; });
+    var rows = onlySpecial ? allRows.filter(function (d) { return d.special; }) : allRows;
 
     var floorSel = h('select', { class: 'inp', 'aria-label': '층 선택', value: floor, onchange: ui.guard(function (e) { return S.setActiveFloor(e.target.value); }) },
       p.floors.map(function (f) { return h('option', { value: f }, f); }));
-    var placed = rows.filter(hasXY).length;
+    var placed = allRows.filter(hasXY).length;
     var bar = h('div', { class: 'toolbar' },
       h('button', { class: 'btn jump', onclick: function () { DM.go('plan'); } }, '위치도로 가기 ›'),
       floorSel,
@@ -29,28 +31,34 @@
       h('button', { class: 'btn primary', onclick: ui.guard(function () { return S.addDefect().then(function (d) { openEditor(d.id); }); }) }, '+ 행 추가'),
       h('button', { class: 'btn', onclick: ui.guard(function () { return S.renumber().then(function () { ui.toast('번호를 재정렬했습니다.'); }); }) }, '번호 재정렬'),
       h('button', { class: 'btn', onclick: ui.guard(openColumnPicker) }, '컬럼 선택'),
+      h('button', { class: 'btn', onclick: ui.guard(DM.openExport) }, '엑셀 내보내기'),
       h('button', { class: 'btn ghost', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '실행 취소'),
       h('button', { class: 'btn ghost', disabled: !S._redo.length, onclick: ui.guard(function () { return S.redo(); }) }, '다시 실행'));
     var opts = h('div', { class: 'toolbar sub-bar' },
       h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!p.settings.splitByLocation, onchange: ui.guard(function (e) { return S.setSplitByLocation(e.target.checked); }) }), '같은 층 내 위치(천장 / -)별 번호 분리'),
-      h('span', { class: 'sub' }, floor + ' · ' + rows.length + '건 (전체 ' + S.defects.length + '건) · 위치도 마킹 ' + placed + '건',
-        rows.length - placed ? h('b', { class: 'warn' }, ' · 위치 미지정 ' + (rows.length - placed) + '건') : null),
-      h('button', { class: 'btn danger small', disabled: !rows.length, onclick: ui.guard(function () {
-        return ui.confirm(floor + ' 결함 ' + rows.length + '건을 모두 삭제할까요? (실행 취소 가능)', '삭제', true).then(function (ok) { if (ok) return S.removeDefects(rows.map(function (d) { return d.id; })); });
+      h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: onlySpecial, onchange: function (e) { onlySpecial = e.target.checked; render(el); } }),
+        '★ 특이결함만 보기 (전체 ' + S.defects.filter(function (d) { return d.special; }).length + '건)'),
+      h('span', { class: 'sub' }, floor + ' · ' + allRows.length + '건 (전체 ' + S.defects.length + '건) · 위치도 마킹 ' + placed + '건',
+        allRows.length - placed ? h('b', { class: 'warn' }, ' · 위치 미지정 ' + (allRows.length - placed) + '건') : null),
+      h('button', { class: 'btn danger small', disabled: !allRows.length, onclick: ui.guard(function () {
+        return ui.confirm(floor + ' 결함 ' + allRows.length + '건을 모두 삭제할까요? (실행 취소 가능)', '삭제', true).then(function (ok) { if (ok) return S.removeDefects(allRows.map(function (d) { return d.id; })); });
       }) }, floor + ' 전체 삭제'));
     el.appendChild(bar); el.appendChild(opts);
 
+    if (onlySpecial && !rows.length) { el.appendChild(h('div', { class: 'empty' }, h('p', null, floor + '에 특이결함이 없습니다.'), h('p', { class: 'sub' }, '결함 편집창에서 녹음하거나 [특이결함]을 체크하면 여기에 모입니다.'))); return; }
     if (!rows.length) { el.appendChild(h('div', { class: 'empty' }, h('p', null, floor + '에 등록된 결함이 없습니다.'), h('p', { class: 'sub' }, '[+ 행 추가]로 첫 결함을 입력하세요.'))); return; }
 
     var thead = h('tr', null, h('th', { class: 'stick' }, 'No'), cols.map(function (c) { return h('th', { style: { minWidth: Math.round(c.w * 1.25) + 'px' } }, c.label); }));
     var tbody = rows.map(function (d) {
-      var lg = DM.legendFor(d);
-      var badge = h('span', { class: 'badge', style: { background: lg.hex, color: DM.textOn(lg.hex) }, title: lg.key }, String(d.no));
+      var mc = DM.markColor(d);
+      var badge = h('span', { class: 'badge', style: { background: mc, color: DM.textOn(mc) }, title: DM.markColorName(d, S.project.settings.planLegend) }, String(d.no));
       // 위치도 마킹 여부: 핀(마킹됨) / '미지정' 표시. 위치도의 번호와 이 No 는 같은 값이다.
       var pin = hasXY(d) ? h('span', { class: 'pin on', title: '위치도에 마킹됨' }, '●')
         : h('span', { class: 'pin off', title: '위치도에 위치 미지정' }, '미지정');
       return h('tr', { tabindex: 0, 'data-id': d.id, onclick: function () { openEditor(d.id); }, onkeydown: function (e) { if (e.key === 'Enter') openEditor(d.id); } },
-        h('td', { class: 'stick' }, h('div', { class: 'nocell' }, badge, pin, d.newPhotoId ? ui.thumb(d.newPhotoId, 'thumb sm') : null)),
+        h('td', { class: 'stick' }, h('div', { class: 'nocell' }, badge, pin,
+          d.special ? h('span', { class: 'spec', title: '특이결함' + ((d.audioIds || []).length ? ' · 녹음 ' + d.audioIds.length + '개' : '') }, (d.audioIds || []).length ? '★🎙' : '★') : null,
+          d.newPhotoId ? ui.thumb(d.newPhotoId, 'thumb sm') : null)),
         cols.map(function (c) { return h('td', { class: 'c-' + c.key }, cellText(d, c.key)); }));
     });
     el.appendChild(h('div', { class: 'table-wrap' }, h('table', { class: 'sheet-table' }, h('thead', null, thead), h('tbody', null, tbody))));
@@ -82,10 +90,12 @@
       }) }, '적용')]);
   }
 
-  function openEditor(id) {
-    var src = S.defects.find(function (d) { return d.id === id; });
+  // remote(보조 기기): { row: 원본에서 받은 행, floors, onSave(patch) → Promise } — 같은 입력 화면으로 원본 기기의 행을 고친다
+  // preset: 단계별 입력(quickDefect)에서 고른 값. 편집창에 미리 채워 두고, [저장]을 눌러야 반영된다
+  function openEditor(id, remote, preset) {
+    var src = remote ? remote.row : S.defects.find(function (d) { return d.id === id; });
     if (!src) return;
-    var d = Object.assign({}, src), body = h('div', { class: 'form' }), sh;
+    var d = Object.assign({}, src, preset || {}), body = h('div', { class: 'form' }), sh;
 
     function field(label, key, o) {
       o = o || {};
@@ -96,43 +106,79 @@
         if (v && opts.indexOf(v) < 0) opts.unshift(v);
         ctl = h('select', { class: 'inp', value: v, onchange: function (e) { d[key] = e.target.value; if (o.rebuild) build(); } },
           opts.map(function (x) { return h('option', { value: x }, x); }));
+      } else if (o.num) {
+        // 폭·길이·수량: 치는 대로 1,000 처럼 쉼표, 키패드 [다음]으로 다음 칸, 수량에서 [완료]
+        ctl = DM.numInput(h('input', { class: 'inp', type: 'text', value: d[key] == null ? '' : d[key], placeholder: o.ph || '' }), {
+          last: !o.next,
+          next: o.next ? function () { return body.querySelector('input[data-k="' + o.next + '"]'); } : null,
+          onValue: function (v) { d[key] = v; if (o.live) liveColor(); },
+        });
+        ctl.setAttribute('data-k', key);
       } else {
-        ctl = h('input', { class: 'inp', type: 'text', value: d[key] == null ? '' : d[key], inputmode: o.num ? 'decimal' : 'text', placeholder: o.ph || '', oninput: function (e) { d[key] = e.target.value; } });
+        ctl = h('input', { class: 'inp', type: 'text', value: d[key] == null ? '' : d[key], inputmode: 'text', placeholder: o.ph || '', oninput: function (e) { d[key] = e.target.value; if (o.live) liveColor(); } });
       }
       return h('label', { class: 'fld' + (o.full ? ' full' : '') }, h('span', null, label), ctl);
+    }
+    var headEl = null, colorEl = null;
+    function rowHead() {
+      return h('div', { class: 'row-head' },
+        h('span', { class: 'badge big', style: { background: DM.markColor(d, lgOf()), color: DM.textOn(DM.markColor(d, lgOf())) } }, String(d.no)),
+        h('div', null, h('b', null, d.typeShape || '(유형 미입력)'), h('div', { class: 'sub' }, '마킹 색: ' + DM.markColorName(d, lgOf()) + ' · 위치도: ' + (typeof d.x === 'number' ? '지정됨' : '미지정') + ' · 번호는 저장 시 층별로 자동 정리됩니다')));
+    }
+    // 폭을 입력하는 동안에도 자동 마킹 색(머리 배지·색 칩)을 바로 바꾼다 (입력칸은 그대로 두어 글자 입력이 끊기지 않게)
+    function liveColor() {
+      if (!headEl || !colorEl) return;
+      var nh = rowHead(), nc = colorRow();
+      headEl.replaceWith(nh); colorEl.replaceWith(nc); headEl = nh; colorEl = nc;
     }
     function build() {
       DM.refreshType(d);
       var f = field;
       body.textContent = '';
-      body.appendChild(h('div', { class: 'row-head' },
-        h('span', { class: 'badge big', style: { background: DM.legendFor(d).hex, color: DM.textOn(DM.legendFor(d).hex) } }, String(d.no)),
-        h('div', null, h('b', null, d.typeShape || '(유형 미입력)'), h('div', { class: 'sub' }, '범례: ' + DM.legendKeyFor(d) + ' · 위치도: ' + (typeof d.x === 'number' ? '지정됨' : '미지정') + ' · 번호는 저장 시 층별로 자동 정리됩니다'))));
+      headEl = rowHead();
+      body.appendChild(headEl);
       var g = h('div', { class: 'grid' });
       [
-        f('층', 'floor', { options: S.project.floors }), f('위치', 'location', { options: DM.LOCATIONS }),
+        f('층', 'floor', { options: remote ? remote.floors : S.project.floors }), f('위치', 'location', { options: DM.LOCATIONS }),
         f('부재', 'member', { options: DM.MEMBERS, rebuild: true }),
         d.member === '비구조요소' ? f('비구조요소 구분', 'nonStructSub', { options: DM.NONSTRUCT_SUBS }) : null,
         f('결함 유형', 'defectType', { options: DM.DEFECT_TYPES, rebuild: true, full: true }),
         d.defectType === '+입력' ? f('유형 직접 입력', 'customType', { full: true }) : f('유형 세부', 'defectSub', { options: DM.subOptions(d.defectType), rebuild: true, full: true }),
         d.defectType !== '+입력' && d.defectSub === '+입력' ? f('세부 직접 입력', 'customSub', { full: true }) : null,
-        f('폭(너비) mm', 'width', { num: true }), f('길이 mm', 'length', { num: true }), f('수량', 'qty', { num: true }),
+        f('폭(너비) mm', 'width', { num: true, live: true, next: 'length' }), f('길이 mm', 'length', { num: true, next: 'qty' }), f('수량', 'qty', { num: true }),
         f('진행상황', 'progress', { options: DM.PROGRESS, rebuild: true }), f('누수여부', 'leak', { options: DM.LEAK, rebuild: true }),
         f('발생원인', 'cause', { full: true }), f('열번호', 'gridCol'), f('기존 No', 'origNo'),
         f('비고', 'remark', { full: true }),
       ].forEach(function (x) { if (x) g.appendChild(x); });
       body.appendChild(g);
-      body.appendChild(h('details', { class: 'adv' }, h('summary', null, '사진번호 · 파일명 · 폴더명'),
-        h('div', { class: 'grid' }, f('사진번호', 'photoNo'), f('파일명', 'fileName'), f('폴더명', 'folderName'))));
-      body.appendChild(photoBlock());
+      colorEl = colorRow();
+      body.appendChild(colorEl);
+      body.appendChild(h('p', { class: 'sub' }, '사진번호: ' + (d.photoNo || '-') + ' (현재 사진이 있는 행만 건물 전체 1, 2, 3… 자동)'));
+      body.appendChild(remote ? h('p', { class: 'sub' }, '사진은 촬영 화면의 [촬영]·[갤러리]로 보내세요.') : photoBlock());
+      if (!remote && DM.audio) body.appendChild(DM.audio.block(d, build, function () { return !!(sh && document.body.contains(sh.box)); }));
+    }
+    // 마킹 색: 자동(결함 유형 범례색) 또는 도면 범례에서 인식한 색 중 하나
+    function lgOf() { return (remote ? remote.legend : S.project.settings.planLegend) || []; }
+    function colorRow() {
+      var lg = lgOf(), auto = DM.autoLegend(d, lg), autoHex = auto ? auto.hex : DM.legendFor(d).hex;
+      if (d.markColor && !lg.some(function (l) { return l.hex === d.markColor; })) lg = lg.concat([{ label: '(지금 색)', hex: d.markColor }]);
+      function chip(hex, label) {
+        var on = (d.markColor || '') === hex, c = hex || autoHex;
+        return h('button', { type: 'button', class: 'mc-chip' + (on ? ' on' : ''), 'aria-pressed': on ? 'true' : 'false', onclick: function () { d.markColor = hex; build(); } },
+          h('span', { class: 'mc-dot', style: { background: c } }), label);
+      }
+      return h('div', { class: 'fld full mc-row' }, h('span', null, '마킹 색 (위치도)'),
+        h('div', { class: 'mc-chips' }, chip('', '자동 · ' + (auto ? auto.label : DM.legendKeyFor(d))), lg.map(function (l) { return chip(l.hex, l.label); })),
+        h('div', { class: 'sub' }, lg.length ? '자동: 유형·부재·폭·진행상황·누수여부를 보고 도면 범례에서 맞는 색을 고릅니다(저장하면 다시 계산). 다른 색을 누르면 그 색으로 고정됩니다.' : 'PDF 도면을 불러오면 도면의 범례를 읽어 여기서 고를 수 있습니다.'));
     }
     /* 사진: '이전 사진'(전회차 조사 확인용)과 '현재 사진'은 완전히 따로다.
        새로 찍거나 가져온 사진은 고른 칸에만 들어가고, 칸에 사진이 있으면 교체할지 먼저 묻는다. */
     var SLOT_NAME = { oldPhotoId: '이전 사진', newPhotoId: '현재 사진' };
-    function setPhoto(key, file) {
-      return S.attachPhoto(d.id, file, key === 'oldPhotoId' ? 'old' : 'new').then(function (x) {
+    // fromRemote: 보조 기기에서 온 사진 → 원본 기기 실행 취소 대상에서 뺀다
+    function setPhoto(key, file, fromRemote) {
+      return S.attachPhoto(d.id, file, key === 'oldPhotoId' ? 'old' : 'new', fromRemote ? { remote: true } : null).then(function (x) {
         d[key] = x[key];
-        if (key === 'newPhotoId') { if (!d.photoNo) d.photoNo = x.photoNo; if (!d.fileName) d.fileName = x.fileName; }
+        if (key === 'newPhotoId') { d.photoNo = x.photoNo; d.fileName = x.fileName; }
         build();
       });
     }
@@ -165,19 +211,29 @@
       }
       // 블루투스 받기(태블릿): 폰 촬영 모드에서 이 마킹을 고르거나 폰 기본 카메라로 찍으면 이 행으로 들어온다
       var liveBar = null;
+      var after = function (p) { Promise.resolve(p).then(function () { if (document.body.contains(sh.box)) build(); }); };
       if (DM.bt && DM.bt.available()) {
         var lv = DM.bt.tabletState();
-        var after = function (p) { Promise.resolve(p).then(function () { if (document.body.contains(sh.box)) build(); }); };
         liveBar = h('div', { class: 'ph-live' + (lv.on ? ' on' : '') },
           h('span', { class: 'sub' }, lv.on
-            ? '블루투스 받기 중' + (lv.peers.length ? '(' + lv.peers.join(', ') + ')' : ' · 폰 기다리는 중') + ' — 폰에서 No.' + d.no + '을 골라 찍으면 이 행에 들어옵니다.'
-            : '폰으로 찍어 이 태블릿으로 바로 받으려면 블루투스 받기를 켜세요.'),
+            ? '원본 기기(받기 켜짐)' + (lv.peers.length ? ' · 보조: ' + lv.peers.join(', ') : ' · 보조 기기 기다리는 중') + ' — 보조 기기에서 No.' + d.no + '을 골라 찍으면 이 행에 들어옵니다.'
+            : '다른 기기(보조)로 찍어 이 기기로 바로 받으려면 블루투스 받기를 켜세요.'),
           lv.pending ? h('button', { class: 'btn small primary', onclick: ui.guard(function () {
             return askReplace('newPhotoId').then(function (ok) { if (ok) return DM.bt.attachPending(liveTarget, true); });
           }) }, '대기 사진 붙이기 (' + lv.pending + '장 중 최신)') : null,
           lv.on ? null : h('button', { class: 'btn small primary', onclick: function () { after(DM.bt.startTablet()); } }, '블루투스 받기 켜기'));
       }
-      return h('div', { class: 'photos' }, liveBar, cam, gal,
+      // 카메라 폰(결함조사 카메라 앱): 이 편집창이 열려 있으면 폰 화면에 이 번호가 뜨고, 찍으면 이 행으로
+      var camBar = null;
+      if (DM.cam && DM.cam.available()) {
+        var cs = DM.cam.state();
+        camBar = h('div', { class: 'ph-live' + (cs.on && cs.phones.length ? ' on' : '') },
+          h('span', { class: 'sub' }, cs.on
+            ? (cs.phones.length ? '카메라 폰(' + cs.phones.join(', ') + ') 화면에 지금 No.' + d.no + ' 표시 중 — 폰에서 찍으면 이 행에 들어옵니다.' : '카메라 폰 연결 켜짐 · 폰 앱을 기다리는 중')
+            : '카메라 폰으로 찍어 바로 받으려면 연결을 켜세요.'),
+          cs.on ? null : h('button', { class: 'btn small primary', onclick: function () { after(DM.cam.start()); } }, '카메라 폰 연결 켜기'));
+      }
+      return h('div', { class: 'photos' }, camBar, liveBar, cam, gal,
         h('div', { class: 'ph-row' }, slot('oldPhotoId'), slot('newPhotoId')));
     }
     // 촬영 즉시 연동: 이 편집창이 열려 있는 동안 폰에서 찍은 사진은 이 행의 '현재 사진'으로 (있으면 교체 확인)
@@ -187,19 +243,40 @@
       alive: function () { return !!(sh && document.body.contains(sh.box)); },
       has: function (key) { return !!d[key]; },
       // slot: 'new'(기본) | 'old'. 폰에서 이 행을 골라 보낸 사진도 편집창이 열려 있으면 여기로 (편집창 [저장]이 덮어쓰지 않게)
-      attach: function (files, confirmed, slot) {
+      attach: function (files, confirmed, slot, fromRemote) {
         var key = slot === 'old' ? 'oldPhotoId' : 'newPhotoId';
         return (confirmed ? Promise.resolve(true) : askReplace(key)).then(function (ok) {
           if (!ok) throw Object.assign(new Error('교체하지 않았습니다.'), { code: 'CANCEL' });
-          return setPhoto(key, files[files.length - 1]);
+          return setPhoto(key, files[files.length - 1], fromRemote);
         });
       },
     };
+    if (remote) {
+      build();
+      sh = ui.sheet('결함 내용 입력 → 원본 기기', body, [
+        h('button', { class: 'btn', onclick: function () { sh.cancel(); } }, '취소'),
+        h('button', { class: 'btn primary grow', onclick: ui.guard(function () {
+          var patch = {};
+          Object.keys(d).forEach(function (k) { if (JSON.stringify(d[k]) !== JSON.stringify(src[k])) patch[k] = d[k]; });
+          if (!Object.keys(patch).length) { sh.close(); return; }
+          return Promise.resolve(remote.onSave(patch)).then(function () { sh.close(); });
+        }) }, '원본에 저장')], preset ? function () { askDrop(id, remote); } : null);
+      return;
+    }
     if (DM.bt && DM.bt.available()) DM.bt.setTarget(liveTarget);
     build();
+    // 이 편집창에서 실제로 바꾼 칸만 저장한다. 편집창이 열려 있는 동안 다른 곳(보조 기기 사진·위치도 이동 등)에서
+    // 바뀐 칸을 편집창을 열 때의 옛 값으로 덮어쓰지 않게.
+    var orig = JSON.parse(JSON.stringify(src));
     function save() {
-      var patch = Object.assign({}, d); delete patch.id; delete patch.projectId; delete patch.no; delete patch.seq; delete patch.createdAt;
-      sh.close(); return S.updateDefect(d.id, patch);
+      var patch = {};
+      Object.keys(d).forEach(function (k) {
+        if (['id', 'projectId', 'no', 'seq', 'createdAt', 'updatedAt'].indexOf(k) >= 0) return;
+        if (JSON.stringify(d[k]) !== JSON.stringify(orig[k])) patch[k] = d[k];
+      });
+      sh.close();
+      if (!Object.keys(patch).length) return Promise.resolve();
+      return S.updateDefect(d.id, patch);
     }
     // 대조 버튼: 결함표에서 열었으면 위치도로, 위치도에서 열었으면 결함표로 (편집 내용은 저장 후 이동)
     var inPlan = DM.activeTab && DM.activeTab() === 'plan', placed = typeof src.x === 'number' && typeof src.y === 'number';
@@ -216,9 +293,99 @@
         return ui.confirm('이 결함 행을 삭제할까요? (실행 취소 가능)', '삭제', true).then(function (ok) { if (ok) { sh.close(); return S.removeDefects([d.id]); } });
       }) }, '삭제'),
       jump,
-      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')]);
+      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')], preset ? function () { askDrop(id); } : null);
   }
 
-  DM.registerTab({ id: 'sheet', label: '결함조사지', order: 2, render: render });
+  /* 단계별 입력: 마킹을 찍은 직후 위치 → 부재 → (비구조요소 구분) → 결함 유형 → 유형 세부 → 폭·길이·수량을
+     하나씩 큰 버튼 창으로 바로바로 묻고, 끝나면 전체 편집창(진행상황·사진 등)을 그 값으로 채워 연다.
+     [이전]으로 되돌아가고, [전체 입력창]으로 언제든 건너뛴다. 창을 닫으면 그때까지 고른 값은 버린다(행은 기본값으로 남음). */
+  function quickDefect(id, remote) {
+    var src = remote ? remote.row : S.defects.find(function (x) { return x.id === id; });
+    if (!src) return;
+    var v = {}, hist = [], cur = null;
+    function val(k) { return k in v ? v[k] : src[k]; }
+    function steps() {
+      var list = [
+        { key: 'location', label: '위치', options: DM.LOCATIONS },
+        { key: 'member', label: '부재', options: DM.MEMBERS },
+      ];
+      if (val('member') === '비구조요소') list.push({ key: 'nonStructSub', label: '비구조요소 구분', options: DM.NONSTRUCT_SUBS });
+      list.push({ key: 'defectType', label: '결함 유형', options: DM.DEFECT_TYPES });
+      if (val('defectType') === '+입력') list.push({ key: 'customType', label: '유형 직접 입력', text: true });
+      else {
+        var subs = DM.subOptions(val('defectType'));
+        if (subs.length > 1) list.push({ key: 'defectSub', label: '유형 세부', options: subs });
+        if (val('defectSub') === '+입력' && subs.length > 1) list.push({ key: 'customSub', label: '세부 직접 입력', text: true });
+      }
+      list.push({ key: 'size', label: '폭 · 길이 · 수량 · 누수', size: true });
+      return list;
+    }
+    function full() { if (cur) cur.close(); openEditor(id, remote, v); }
+    function show(i) {
+      var list = steps(), st = list[i];
+      if (!st) { full(); return; }
+      cur = null;
+      var preview = DM.refreshType(Object.assign({}, src, v));
+      var body = h('div', { class: 'qk' }, h('div', { class: 'sub qk-sum' }, 'No.' + src.no + ' · ' + [val('location'), val('member'), preview.typeShape].filter(function (x) { return x && x !== '-'; }).join(' · ')));
+      function go(next) { hist.push(i); cur.close(); show(next); }
+      if (st.options) {
+        body.appendChild(h('div', { class: 'qk-grid' }, st.options.map(function (o) {
+          var on = String(val(st.key) || '') === o;
+          return h('button', { type: 'button', class: 'btn qk-opt' + (on ? ' on' : ''), onclick: function () {
+            v[st.key] = o;
+            if (st.key === 'defectType' && o !== src.defectType) v.defectSub = '없음';
+            // 누수흔적을 고르면 누수여부를 '흔적있음'으로 (이미 고른 값이 있으면 그대로)
+            if ((st.key === 'defectType' || st.key === 'defectSub') && /누수/.test(o) && (!val('leak') || val('leak') === '-')) v.leak = '흔적있음';
+            go(i + 1);
+          } }, o === '-' ? '- (천장 아님)' : o);
+        })));
+      } else if (st.text) {
+        var ti = h('input', { class: 'inp', type: 'text', value: val(st.key) || '', placeholder: st.label, onkeydown: function (e) { if (e.key === 'Enter') { v[st.key] = ti.value.trim(); go(i + 1); } } });
+        body.appendChild(ti); setTimeout(function () { ti.focus(); }, 60);
+      } else {
+        var ins = {};
+        // 키패드 [다음]: 폭 → 길이 → 수량, 수량에서 [완료] = 다음 단계(전체 입력창)
+        var mkIn = function (k, label, ph, next) {
+          ins[k] = DM.numInput(h('input', { class: 'inp', type: 'text', value: val(k) || '', placeholder: ph }), {
+            last: !next, next: next ? function () { return ins[next]; } : null, onDone: function () { done(); },
+          });
+          return h('label', { class: 'fld' }, h('span', null, label), ins[k]);
+        };
+        var done = function () { Object.keys(ins).forEach(function (k) { v[k] = ins[k].value.trim(); }); hist.push(i); full(); };
+        body.appendChild(h('div', { class: 'grid' }, mkIn('width', '폭(너비) mm', '예: 0.3', 'length'), mkIn('length', '길이 mm', '예: 1,500', 'qty'), mkIn('qty', '수량', '1')));
+        // 누수여부: 결함 유형과 따로 고른다 (엑셀 J열)
+        var lkBtns = DM.LEAK.map(function (o) {
+          return h('button', { type: 'button', class: 'btn qk-opt qk-leak' + (String(val('leak') || '-') === o ? ' on' : ''), 'data-v': o, onclick: function () {
+            v.leak = o;
+            lkBtns.forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-v') === o); });
+          } }, o === '-' ? '누수 없음' : o);
+        });
+        body.appendChild(h('div', { class: 'fld full' }, h('span', null, '누수여부'), h('div', { class: 'qk-row' }, lkBtns)));
+        setTimeout(function () { ins.width.focus(); }, 60);
+      }
+      var foot = [
+        hist.length ? h('button', { class: 'btn', onclick: function () { cur.close(); show(hist.pop()); } }, '‹ 이전') : null,
+        h('button', { class: 'btn', onclick: full }, '전체 입력창'),
+        st.text ? h('button', { class: 'btn primary grow', onclick: function () { v[st.key] = body.querySelector('input').value.trim(); go(i + 1); } }, '다음 ›') : null,
+        st.size ? h('button', { class: 'btn primary grow', onclick: function () { done(); } }, '다음 ›') : null,
+      ].filter(Boolean);
+      // [닫기]·뒤로가기·바깥 누름 = 입력 그만두기 → 방금 찍은 마킹을 지울지 묻는다
+      cur = ui.sheet('새 결함 입력 ' + (i + 1) + '/' + list.length + ' · ' + st.label, body, foot, function () { askDrop(id, remote); }, { side: true });
+    }
+    show(0);
+  }
+  // 새 마킹 입력을 중간에 그만둘 때: 마킹(행)을 지울지, 기본값으로 남길지
+  function askDrop(id, remote) {
+    var d = remote ? remote.row : S.defects.find(function (x) { return x.id === id; });
+    if (!d || d.newPhotoId || d.oldPhotoId) return; // 사진이 붙은 행은 묻지 않고 그대로 둔다
+    ui.confirm('입력을 그만둡니다. 방금 찍은 마킹도 지울까요? 남기면 기본값 행으로 남고, 나중에 고칠 수 있습니다.', '마킹 지우기', true).then(function (ok) {
+      if (!ok) return;
+      if (remote) { if (remote.onDelete) ui.guard(remote.onDelete)(); return; }
+      if (S.defects.some(function (x) { return x.id === id; })) ui.guard(function () { return S.removeDefects([id]).then(function () { ui.toast('마킹을 지웠습니다. (실행 취소 가능)'); }); })();
+    });
+  }
+
+  DM.registerTab({ id: 'sheet', label: '결함조사지', order: 3, render: render });
+  DM.quickDefect = quickDefect; // 위치도에서 새 마킹을 찍은 직후 (보조 기기도)
   DM.openDefectEditor = openEditor; // 위치도 탭에서 마커를 누를 때 같은 편집창을 쓴다
 })(window.DM = window.DM || {});

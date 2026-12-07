@@ -2,7 +2,7 @@
    - 전체 도면 PDF 를 열면 쪽 하나 = 층 하나. 쪽마다 오른쪽 아래 표제란의 도면 이름을 읽어 층 이름으로 제안한다.
      (예: '지상 3층 상부 결함조사위치도' → '지상 3층 상부'. 표제란 글자를 그대로 쓰고 끝의 '~위치도/평면도' 만 뗀다)
    - 글자 정보가 없는 PDF(스캔 도면)는 이름을 읽지 못하므로 '3쪽' 처럼 두고 사용자가 고친다.
-   - 층 이름 변경·삭제·순서 변경. 층 순서는 장비조사 번호(건물 전체 연속)의 기준이다. */
+   - 층 이름 변경·삭제·순서 변경. 층 순서는 장비조사 번호(건물 전체 연속일 때)의 기준이다. */
 (function (DM) {
   'use strict';
   var h = DM.h, S = DM.store, ui = DM.ui;
@@ -173,8 +173,8 @@
       chain = chain.then(function () {
         note.textContent = '도면 변환 중… ' + (i + 1) + '/' + sel.length + ' (' + pg.name.trim() + ')';
         return T.render(doc, pg.page, S.settings.planMaxEdge).then(function (c) {
-          return Promise.all([T.toBlob(c, 'image/png'), T.thumb(c)]).then(function (b) {
-            entries.push({ name: pg.name.trim().replace(/\s+/g, ' '), rec: { id: DM.uid('img_'), projectId: pid, kind: 'plan', blob: b[0], thumb: b[1], w: c.width, h: c.height, bytes: b[0].size, createdAt: Date.now(), source: { name: file.name, page: pg.page, pages: n, title: pg.title } } });
+          return Promise.all([T.toBlob(c, 'image/png'), T.thumb(c), T.legend(doc, pg.page, c)]).then(function (b) {
+            entries.push({ name: pg.name.trim().replace(/\s+/g, ' '), rec: { id: DM.uid('img_'), projectId: pid, kind: 'plan', blob: b[0], thumb: b[1], w: c.width, h: c.height, bytes: b[0].size, createdAt: Date.now(), source: { name: file.name, page: pg.page, pages: n, title: pg.title }, legend: b[2] } });
             c.width = c.height = 0;
           });
         });
@@ -182,10 +182,10 @@
     });
     return chain.then(function () {
       note.textContent = '저장하는 중…';
-      return S.importFloorPlans(entries);
-    }).then(function () {
+      return S.importFloorPlans(entries).then(function () { return S.mergeLegend([].concat.apply([], entries.map(function (e) { return e.rec.legend || []; }))); });
+    }).then(function (nl) {
       stop();
-      ui.toast(entries.length + '개 층 도면을 가져왔습니다. 층 순서는 [층 관리]에서 바꿀 수 있습니다.', 4500);
+      ui.toast(entries.length + '개 층 도면을 가져왔습니다.' + (nl ? ' 범례 ' + nl + '개 인식.' : '') + ' 층 순서는 [층 관리]에서 바꿀 수 있습니다.', 4500);
     }, function (e) { stop(); throw e; });
   }
 
@@ -218,12 +218,12 @@
     }
     build();
     s = ui.sheet('층 관리', h('div', { class: 'form' },
-      h('p', { class: 'sub' }, '층 순서는 장비조사 번호(건물 전체 연속)의 순서가 됩니다. 층 이름·순서를 바꾸거나 층을 지우면 실행 취소 기록은 초기화됩니다.'),
+      h('p', { class: 'sub' }, '층 순서는 장비조사 번호(건물 전체로 이어 매길 때)의 순서가 됩니다. 층 이름·순서를 바꾸거나 층을 지우면 실행 취소 기록은 초기화됩니다.'),
       list), [
       h('button', { class: 'btn', onclick: ui.guard(function () { return ui.prompt('층 추가', '', '예: 지상 3층 상부').then(function (n) { if (n != null) return S.addFloor(n.replace(/\s+/g, ' ')).then(build); }); }) }, '+ 층 추가'),
       h('button', { class: 'btn primary grow', onclick: function () { s.close(); pickBulkPdf(); } }, 'PDF로 여러 층 불러오기')]);
   }
 
-  DM.floors = { openManager: openFloorManager, pickBulkPdf: pickBulkPdf, openBulk: openBulk, titleOf: titleOf, cleanName: cleanName };
+  DM.floors = { pickBulkPdf: pickBulkPdf };
   DM.openFloorManager = openFloorManager;
 })(window.DM = window.DM || {});

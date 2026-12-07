@@ -1,7 +1,7 @@
 /* 데이터 모델: PC v12 결함표(17컬럼)와 1:1 대응. 순수 로직만 있고 DOM/DB 의존 없음. */
 (function (DM) {
   'use strict';
-  DM.VERSION = '18.10.0';
+  DM.VERSION = '18.26.1';
   DM.uid = function (p) { return (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
 
   // PC app.py COLUMNS / COL_WIDTHS 와 동일한 순서·이름
@@ -58,6 +58,65 @@
     const k = DM.legendKeyFor(d);
     return DM.LEGEND.find(function (l) { return l.key === k; }) || DM.LEGEND[0];
   };
+  /* 도면 범례 자동 지정: 결함 내용(진행상황·유형·부재·폭·누수)으로 도면 범례(이름은 자유 글자) 중 맞는 항목을 고른다.
+     규칙(위에서부터 먼저 맞는 것): 보수 완료 → 철근노출·박리·박락 → 습식(누수·백태) → 마감재(기타 결함)
+       → 균열: 비구조요소면 '비구조' 항목, 폭이 기준(범례 글자의 mm 숫자, 없으면 0.3mm) 이상이면 '이상' 항목 / 미만(또는 폭 미입력)이면 '미만'·'미세' 항목.
+     맞는 항목이 없으면 null (→ 기본 유형 범례색). 사용자가 편집창에서 고른 색(markColor)이 항상 우선. */
+  function lgNorm(s) { return String(s || '').replace(/\s+/g, ''); }
+  /* 균열 폭 기준(mm): 범례 글자의 숫자를 읽는다. 예) '구조 균열 0.2mm 이상', '미세 균열(0.2mm 미만)', '0.3mm↑'.
+     '이상'·'미만'이 붙은 균열 항목의 숫자를 먼저, 없으면 균열 항목의 mm 숫자, 그래도 없으면 0.3 */
+  DM.CRACK_LIMIT_DEFAULT = 0.3;
+  DM.crackLimit = function (legend) {
+    var best = null, any = null;
+    (legend || []).forEach(function (l) {
+      var s = lgNorm(l && l.label);
+      if (!/균열/.test(s) || /습식|누수|백태/.test(s)) return;
+      var m = s.match(/(\d+(?:\.\d+)?)mm/i) || s.match(/(\d*\.\d+)/);
+      if (!m) return;
+      var n = parseFloat(m[1]);
+      if (!(n > 0 && n < 10)) return;
+      if (best == null && /이상|미만|초과|이하|↑|↓/.test(s)) best = n;
+      if (any == null) any = n;
+    });
+    return best != null ? best : any != null ? any : DM.CRACK_LIMIT_DEFAULT;
+  };
+  DM.autoLegend = function (d, legend) {
+    if (!legend || !legend.length || !d) return null;
+    var L = legend.map(function (l) { return { l: l, s: lgNorm(l.label) }; });
+    function find(test) { var x = L.find(function (o) { return test(o.s); }); return x ? x.l : null; }
+    var st = String(d.progress || ''), desc = lgNorm(d.typeShape) + lgNorm(d.defectType) + lgNorm(d.defectSub) + lgNorm(d.customType),
+      lk = String(d.leak || '').trim(), ns = d.member === '비구조요소' || desc.indexOf('비구조') >= 0;
+    var isCrack = function (s) { return /균열/.test(s) && !/습식|누수|백태/.test(s); };
+    var w = parseFloat(String(d.width || '').replace(/[^0-9.]/g, '')), wide = w >= DM.crackLimit(legend);
+    var wideT = function (s) { return /이상/.test(s) || (!/미만/.test(s) && !/미세/.test(s)); };
+    var narrowT = function (s) { return /미만|미세/.test(s); };
+    if (st.indexOf('보수') >= 0) return find(function (s) { return /보수/.test(s); });
+    if (/철근|박리|박락/.test(desc)) { var r = find(function (s) { return /철근|박리|박락/.test(s); }); if (r) return r; }
+    if (/누수|백태/.test(desc) || lk === '흔적있음' || lk === '진행중') { var wt = find(function (s) { return /습식|누수|백태/.test(s); }); if (wt) return wt; }
+    if (/마감재/.test(desc)) { var fn = find(function (s) { return /마감|기타/.test(s); }); if (fn) return fn; }
+    if (/균열/.test(desc)) {
+      var size = wide ? wideT : narrowT;
+      return (ns ? find(function (s) { return isCrack(s) && /비구조/.test(s) && size(s); }) : null)
+        || find(function (s) { return isCrack(s) && !/비구조/.test(s) && size(s); })
+        || find(function (s) { return isCrack(s) && size(s); })
+        || find(function (s) { return isCrack(s) && !/비구조/.test(s); });
+    }
+    return find(function (s) { return /기타/.test(s); });
+  };
+  function projLegend() { var p = DM.store && DM.store.project; return (p && p.settings && p.settings.planLegend) || []; }
+  // 위치도 마킹 색: 직접 고른 색(markColor) → 도면 범례 자동 지정 → 결함 유형 기본 범례색
+  DM.markColor = function (d, legend) {
+    if (d && d.markColor) return d.markColor;
+    var a = DM.autoLegend(d, legend || projLegend());
+    return a ? a.hex : DM.legendFor(d).hex;
+  };
+  // 그 색의 이름 (자동이면 '(자동)' 표시)
+  DM.markColorName = function (d, legend) {
+    legend = legend || projLegend();
+    if (!d.markColor) { var a = DM.autoLegend(d, legend); return (a ? a.label : DM.legendKeyFor(d)) + ' (자동)'; }
+    var l = legend.find(function (x) { return x.hex === d.markColor; });
+    return l ? l.label : d.markColor;
+  };
   DM.textOn = function (hex) { // 배경색 위 글자색 (밝은 범례색에서도 읽히게)
     const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
     return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#14202B' : '#FFFFFF';
@@ -73,6 +132,43 @@
     return p.join('.');
   };
 
+  // 입력 중인 숫자에 천 단위 쉼표를 넣는다: '1000' → '1,000', '12345.6' → '12,345.6'. 숫자가 아닌 글자가 섞이면 그대로 둔다
+  DM.commaNum = function (raw) {
+    var s = String(raw == null ? '' : raw).replace(/,/g, '');
+    if (!/^\d+(\.\d*)?$/.test(s)) return String(raw == null ? '' : raw);
+    var p = s.split('.');
+    p[0] = p[0].replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return p.join('.');
+  };
+  // 숫자 입력칸: 치는 대로 쉼표를 넣고(커서 위치 유지), 키패드에 [다음]/[완료] 키를 띄운다.
+  // next: Enter([다음]) 때 넘어갈 입력칸을 돌려주는 함수, 없으면 onDone 을 부른다
+  DM.numInput = function (inp, o) {
+    o = o || {};
+    inp.setAttribute('inputmode', 'decimal');
+    inp.setAttribute('enterkeyhint', o.last ? 'done' : 'next');
+    inp.addEventListener('input', function () {
+      var v = inp.value, pos = inp.selectionStart == null ? v.length : inp.selectionStart;
+      var digits = v.slice(0, pos).replace(/,/g, '').length, nv = DM.commaNum(v);
+      if (nv !== v) {
+        inp.value = nv;
+        var i = 0, n = 0;
+        while (i < nv.length && n < digits) { if (nv[i] !== ',') n++; i++; }
+        try { inp.setSelectionRange(i, i); } catch (e) { /* 지원 안 하는 입력칸 */ }
+      }
+      if (o.onValue) o.onValue(nv);
+    });
+    inp.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.keyCode !== 13) return;
+      e.preventDefault();
+      var nx = o.next && o.next();
+      if (nx) { nx.focus(); try { nx.select(); } catch (er) { /* 무시 */ } }
+      else if (o.onDone) o.onDone();
+      else inp.blur();
+    });
+    if (inp.value) inp.value = DM.commaNum(inp.value);
+    return inp;
+  };
+
   DM.combineTypeText = function (d) { // v17 combineDefectTypeText
     const t = d.defectType || '수직 균열', sub = d.defectSub || '없음';
     if (t === '+입력') return String(d.customType || '직접입력').trim();
@@ -86,7 +182,12 @@
     if (t === '수평 균열' && sub === '+경사') return '수평, 경사 균열';
     return (t + ' ' + sub.replace(/^\+/, '').trim()).trim();
   };
-  DM.refreshType = function (d) { d.typeShape = DM.combineTypeText(d); return d; };
+  // 진행상황이 '보수'면 유형 뒤에 ' (보수완료)' (엑셀 결함표 표기: '수직 균열 (보수완료)')
+  DM.refreshType = function (d) {
+    var t = DM.combineTypeText(d).replace(/\s*\(보수완료\)\s*$/, '');
+    if (String(d.progress || '').indexOf('보수') >= 0) t += ' (보수완료)';
+    d.typeShape = t; return d;
+  };
 
   DM.newDefect = function (projectId, o) {
     const now = Date.now();
@@ -98,6 +199,7 @@
       width: '', length: '', qty: '1', progress: '-', leak: '-',
       cause: DM.DEFAULT_CAUSE, photoNo: '', remark: '', fileName: '', folderName: '',
       x: null, y: null,                    // 위치도 좌표(0~1 비율). 3단계에서 사용
+      markColor: '',                       // 위치도 마킹 색(도면 범례에서 고름). '' = 결함 유형 범례색 자동
       oldPhotoId: null, newPhotoId: null,
       createdAt: now, updatedAt: now,
     }, o || {});
@@ -109,15 +211,14 @@
     return {
       id: DM.uid('p_'), name: name || '새 프로젝트', createdAt: now, updatedAt: now,
       floors: fl.slice(), activeFloor: fl[0],
-      plans: {},                           // { '1F': { base: imageId, field: imageId } }
+      plans: {},                           // { '1F': { base: 결함 위치도 imageId, equip: 장비 위치도 imageId(없으면 base 사용) } }
       settings: { visibleColumns: DM.COLUMNS.map(function (c) { return c.key; }), splitByLocation: false },
-      legacy: null,                        // v17에서 가져온 장비/구조/펜 데이터 보관(후속 단계에서 이식)
     };
   };
 
   /* ---------- 장비조사 (PC equipment_cad_ui.py) ----------
      장비조사 행 1개 = 장비조사 위치도 마킹 1개(1:1). 마킹 박스 안의 글자는 '약칭+번호'(예: R3, D3, S3)이고
-     번호는 결함과 같이 행 순서(seq)로만 매긴다. 결함과 달리 층별로 다시 시작하지 않고 건물 전체에서 이어진다
+     번호는 결함과 같이 행 순서(seq)로만 매긴다. 기본은 결함과 달리 층별로 다시 시작하지 않고 건물 전체에서 이어진다(설정 equipPerFloor 로 층별 선택 가능)
      (층 순서 = 프로젝트 층 목록 순서). */
   DM.EQUIP_DEFAULTS = [ // PC DEFAULT_EQUIPMENT_LIST. checked = 새 마킹에 기본으로 넣을 장비
     { code: 'R', name: '슈미트 해머', desc: '콘크리트 강도조사', checked: true },
@@ -160,17 +261,18 @@
   DM.normNums = function (s) {
     return String(s || '').replace(/\s*[~\-]\s*/g, '~').split(/[,\s/·]+/).filter(Boolean).join(', ');
   };
-  // 표 표시용: 'R1: 1, 2 · S1: 1' (번호가 있는 장비만)
-  DM.equipNumText = function (e) {
-    const nums = e.nums || {};
-    return (e.codes || []).filter(function (c) { return nums[c]; }).map(function (c) { return c + e.no + ': ' + nums[c]; }).join(' · ');
-  };
-  // 장비 번호: 층 목록 순서 → 같은 층 안에서는 seq 순서로 1..N (건물 전체 연속)
-  DM.renumberEquips = function (rows, floors) {
+  // 장비 번호: 층 목록 순서 → 같은 층 안에서는 seq 순서로 1..N
+  // perFloor 거짓(기본) = 건물 전체 연속, 참 = 층마다 1번부터 다시 (프로젝트 설정 equipPerFloor)
+  DM.renumberEquips = function (rows, floors, perFloor) {
     const fi = function (f) { const i = floors.indexOf(f); return i < 0 ? floors.length : i; };
     const list = rows.slice().sort(function (a, b) { return fi(a.floor) - fi(b.floor) || (a.seq || 0) - (b.seq || 0); });
     const changed = [];
-    list.forEach(function (e, i) { if (e.no !== i + 1 || e.seq !== i) { e.no = i + 1; e.seq = i; changed.push(e); } });
+    let n = 0, prev = null;
+    list.forEach(function (e, i) {
+      if (perFloor && e.floor !== prev) n = 0;
+      prev = e.floor; n++;
+      if (e.no !== n || e.seq !== i) { e.no = n; e.seq = i; changed.push(e); }
+    });
     return { list: list, changed: changed };
   };
 
@@ -199,8 +301,14 @@
       }
       rows.forEach(function (d) { list.push(d); });
     });
+    // 사진번호: 현재 사진이 있는 행만 행 순서대로 건물 전체 1, 2, 3… (엑셀 결함표 '사진번호'와 같은 규칙). 없으면 빈 값.
+    // 파일명도 같은 번호(내보낼 때 사진 파일 이름 = 사진번호.jpg)
+    let pn = 0;
     list.forEach(function (d, i) {
-      if (d.no !== d._n || d.seq !== i) { d.no = d._n; d.seq = i; changed.push(d); }
+      const p = d.newPhotoId ? String(++pn) : '';
+      if (d.no !== d._n || d.seq !== i || (d.photoNo || '') !== p || (d.fileName || '') !== p) {
+        d.no = d._n; d.seq = i; d.photoNo = p; d.fileName = p; changed.push(d);
+      }
       delete d._n;
     });
     return { list: list, changed: changed };

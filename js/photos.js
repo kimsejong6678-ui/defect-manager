@@ -49,7 +49,7 @@
         return { id: DM.uid('img_'), projectId: projectId, kind: kind || 'photo', blob: r.blob, thumb: r.thumb, w: r.w, h: r.h, bytes: r.blob.size, createdAt: Date.now() };
       });
     },
-    // kind: 'photo' | 'plan' | 'field'  → 저장된 이미지 id 반환
+    // kind: 'photo' | 'plan'  → 저장된 이미지 id 반환
     add: function (file, projectId, kind) {
       return DM.photos.prepare(file, projectId, kind).then(function (rec) {
         return DM.db.put('images', rec).then(function () { return rec.id; });
