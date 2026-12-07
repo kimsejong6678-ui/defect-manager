@@ -159,7 +159,7 @@
         return ui.confirm('이 장비조사 행을 삭제할까요? (위치도 마킹도 함께 삭제, 실행 취소 가능)', '삭제', true).then(function (ok) { if (ok) { sh.close(); return S.removeEquips([e.id]); } });
       }) }, '삭제'),
       jump,
-      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')]);
+      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')], null, { side: true });
   }
 
   /* ---- 장비 목록: 약칭·이름 등록/삭제, 체크 = 새 마킹에 기본으로 넣을 장비 (PC '장비 이름 및 약칭') ---- */

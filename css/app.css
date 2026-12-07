@@ -317,6 +317,16 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .qk-opt{min-height:56px;font-size:1.05em;font-weight:600;white-space:normal;line-height:1.25}
 .qk-opt.on{border-color:#f59e0b;box-shadow:0 0 0 2px #f59e0b inset}
 /* 새 결함 입력: 넓은 화면에서는 오른쪽(왼손잡이: 왼쪽) 세로 패널 */
+/* 넓은 화면 위치도: 도구 버튼 세로 막대(기본 왼쪽, 왼손잡이 모드 오른쪽) + 도면 */
+.plan-split{flex:1 1 auto;min-height:0;display:flex;gap:8px}
+.plan-split.left{flex-direction:row-reverse}
+.plan-split > .toolbar.vbar{flex:0 0 156px;flex-direction:column;flex-wrap:nowrap;align-items:stretch;overflow-y:auto;overflow-x:hidden;gap:5px;scrollbar-width:thin;padding:1px}
+.plan-split > .toolbar.vbar > *{flex:0 0 auto}
+.plan-split > .toolbar.vbar .btn{width:100%;white-space:normal;line-height:1.2;min-height:42px;padding:4px 8px;font-size:14px}
+.plan-split > .toolbar.vbar .inp{width:100%;min-width:0;min-height:42px}
+.plan-col{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px}
+.plan-col > .plan-view{flex:1 1 auto}
+.plan-split.left .zoom-ctl{right:auto;left:10px}
 .sheet-back.side{justify-content:flex-end;align-items:stretch;background:rgba(10,16,22,.18)}
 .sheet-back.side.left{justify-content:flex-start}
 .sheet-back.side .sheet{width:min(400px,46vw);max-width:none;max-height:none;height:100%;border-radius:14px 0 0 14px;box-shadow:-6px 0 18px rgba(0,0,0,.25);padding-top:var(--safe-t,0px)}

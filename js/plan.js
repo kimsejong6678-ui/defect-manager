@@ -257,7 +257,19 @@
   /* ---------- 뷰어 ---------- */
   function planOf(floor) { var p = S.project.plans && S.project.plans[floor]; return p && p.base; }
 
-  function render(el) {
+  /* 넓은 화면: 위쪽 도구 버튼 줄을 도면 옆 세로 막대로 옮긴다. 기본은 왼쪽(입력창은 오른쪽),
+     왼손잡이 모드면 서로 반대(도구 오른쪽, 입력창 왼쪽). render 가 만든 화면을 그대로 옮겨 담기만 한다. */
+  function splitLayout(el) {
+    var bar = el.firstElementChild;
+    if (!ui.sideSheet() || !bar || !bar.classList.contains('toolbar')) return;
+    var left = S.settings && S.settings.hand === 'left';
+    var col = h('div', { class: 'plan-col' });
+    while (bar.nextSibling) col.appendChild(bar.nextSibling);
+    bar.classList.add('vbar');
+    el.appendChild(h('div', { class: 'plan-split' + (left ? ' left' : '') }, bar, col));
+  }
+  function render(el) { renderBody(el); splitLayout(el); }
+  function renderBody(el) {
     el.textContent = '';
     if (!S.project) { el.appendChild(h('div', { class: 'empty' }, h('p', null, '열려 있는 프로젝트가 없습니다.'), h('p', { class: 'sub' }, '홈에서 프로젝트를 만들거나 열어 주세요.'))); return; }
     var p = S.project, floor = p.activeFloor, imgId = planOf(floor);
@@ -979,6 +991,7 @@
   DM.plan = { importPlan: importPlan, loadPdfJs: loadPdfJs, openLegend: openLegend, startCalib: startCalib }; // 테스트·후속 단계용
   // 장비조사 위치도(equipplan.js)가 같은 뷰어·확대·도면 불러오기·경로 계산을 쓴다
   DM.planCore = {
+    splitLayout: splitLayout,
     makeViewer: makeViewer, fit: fit, apply: apply, zoomAt: zoomAt, toRatio: toRatio, unitPx: unitPx,
     pickPlanFile: pickPlanFile, pathOrder: pathOrder, drawPath: drawPath, clearPath: clearPath,
     TAP_SLOP: TAP_SLOP, TAP_SLOP_TOUCH: TAP_SLOP_TOUCH, HIT_PX: HIT_PX,

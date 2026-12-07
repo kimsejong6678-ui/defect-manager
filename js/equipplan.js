@@ -233,7 +233,8 @@
 
   /* ---------- 화면 ---------- */
   function planIds(floor) { var p = (S.project.plans || {})[floor] || {}; return { own: p.equip || null, img: p.equip || p.base || null }; }
-  function render(el) {
+  function render(el) { renderBody(el); C.splitLayout(el); } // 넓은 화면: 도구 버튼을 세로 막대로 (plan.js)
+  function renderBody(el) {
     el.textContent = '';
     if (!S.project) { el.appendChild(h('div', { class: 'empty' }, h('p', null, '열려 있는 프로젝트가 없습니다.'), h('p', { class: 'sub' }, '홈에서 프로젝트를 만들거나 열어 주세요.'))); return; }
     var p = S.project, floor = p.activeFloor, ids = planIds(floor), imgId = ids.img, conf = DM.equipConf(p);

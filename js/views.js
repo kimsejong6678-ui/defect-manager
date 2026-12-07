@@ -167,7 +167,7 @@
       h('button', { class: 'btn danger', onclick: ui.guard(function () {
         return ui.confirm(label(w0.no) + ' 표시를 지울까요? (실행 취소 가능)', '지우기', true).then(function (ok) { if (ok) { sh.close(); return remove(floor, id).then(function () { ui.toast('전경 표시를 지웠습니다.'); }); } });
       }) }, '지우기'),
-      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')]);
+      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')], null, { side: true });
   }
 
   DM.views = { color: color, list: list, all: all, numbers: numbers, label: label, find: find, draw: draw, drawOn: drawOn, add: add, update: update, remove: remove, open: open };

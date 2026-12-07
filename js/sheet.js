@@ -260,7 +260,7 @@
           Object.keys(d).forEach(function (k) { if (JSON.stringify(d[k]) !== JSON.stringify(src[k])) patch[k] = d[k]; });
           if (!Object.keys(patch).length) { sh.close(); return; }
           return Promise.resolve(remote.onSave(patch)).then(function () { sh.close(); });
-        }) }, '원본에 저장')], preset ? function () { askDrop(id, remote); } : null);
+        }) }, '원본에 저장')], preset ? function () { askDrop(id, remote); } : null, { side: true });
       return;
     }
     if (DM.bt && DM.bt.available()) DM.bt.setTarget(liveTarget);
@@ -293,7 +293,7 @@
         return ui.confirm('이 결함 행을 삭제할까요? (실행 취소 가능)', '삭제', true).then(function (ok) { if (ok) { sh.close(); return S.removeDefects([d.id]); } });
       }) }, '삭제'),
       jump,
-      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')], preset ? function () { askDrop(id); } : null);
+      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')], preset ? function () { askDrop(id); } : null, { side: true });
   }
 
   /* 단계별 입력: 마킹을 찍은 직후 위치 → 부재 → (비구조요소 구분) → 결함 유형 → 유형 세부 → 폭·길이·수량을

@@ -87,11 +87,11 @@
         h('select', { class: 'inp', value: String(S.settings.uiScale || 1), onchange: ui.guard(function (e) {
           return S.saveSettings({ uiScale: Number(e.target.value) }).then(function () { applyLayout(); renderActive(); ui.toast('적용했습니다.'); });
         }) }, SCALES.map(function (o) { return h('option', { value: String(o.v) }, o.label); }))),
-      h('label', { class: 'fld' }, h('span', null, '새 결함 입력창 위치 (넓은 화면)'),
+      h('label', { class: 'fld' }, h('span', null, '입력창 · 도구 버튼 위치 (넓은 화면)'),
         h('select', { class: 'inp', value: S.settings.hand === 'left' ? 'left' : 'right', onchange: ui.guard(function (e) {
           return S.saveSettings({ hand: e.target.value }).then(function () { ui.toast('적용했습니다.'); });
-        }) }, [h('option', { value: 'right' }, '오른쪽 (기본)'), h('option', { value: 'left' }, '왼쪽 (왼손잡이 모드)')])),
-      h('p', { class: 'sub' }, '위치도에서 마킹을 찍은 뒤 나오는 결함 내용 선택창을 화면 옆에 세로로 띄웁니다. 폭이 좁은 화면(폰 세로)에서는 아래에서 올라옵니다.')));
+        }) }, [h('option', { value: 'right' }, '입력창 오른쪽 · 도구 왼쪽 (기본)'), h('option', { value: 'left' }, '입력창 왼쪽 · 도구 오른쪽 (왼손잡이 모드)')])),
+      h('p', { class: 'sub' }, '위치도에서 마킹을 찍거나 누르면 나오는 결함·장비·전경 입력창을 화면 옆에 세로로 띄우고, 위치도 위쪽 도구 버튼은 반대쪽 세로 막대로 옮깁니다. 폭이 좁은 화면(폰 세로)에서는 예전처럼 입력창은 아래에서, 도구는 위쪽 한 줄입니다.')));
 
     if (DM.bt && DM.bt.available()) {
       var tb = DM.bt.tabletState(), pb = DM.bt.phoneState();
@@ -247,7 +247,13 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') ui.closeTopLayer(); });
     applyLayout();
     var rz = null;
-    window.addEventListener('resize', function () { clearTimeout(rz); rz = setTimeout(applyLayout, 120); });
+    // 넓은/좁은 화면이 바뀌면(폴드 접기·회전) 위치도 도구 막대 배치도 다시 그린다
+    var wasSide = ui.sideSheet();
+    window.addEventListener('resize', function () { clearTimeout(rz); rz = setTimeout(function () {
+      applyLayout();
+      var side = ui.sideSheet();
+      if (side !== wasSide) { wasSide = side; if (active === 'plan' || active === 'eplan') renderActive(); }
+    }, 120); });
     document.addEventListener('scroll', function (e) { if (e.target && e.target.classList && e.target.classList.contains('toolbar')) updHints(); }, true);
     new MutationObserver(function () { updHints(); }).observe(document.getElementById('main'), { childList: true });
     S.init().then(function () { applyLayout(); return DM.db.getMeta('activeTab', 'home'); }).then(function (t) {
