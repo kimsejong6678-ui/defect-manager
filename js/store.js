@@ -392,6 +392,22 @@
   S.setPlanLegend = function (list) { S.project.settings.planLegend = list || []; return S.saveProject(); };
   // 위치도에서 새로 찍는 마킹의 색 ('' = 자동: 결함 유형 범례색)
   S.setNewMarkColor = function (hex) { S.project.settings.newMarkColor = hex || ''; return S.saveProject(); };
+  // 현장 전용 항목 (DM.customKey 참고): 추가 [{k, t}] (같은 글자는 한 번만) / 한 화면 목록 바꾸기 (순서·지우기)
+  S.addCustomItems = function (list) {
+    if (!S.project || !list || !list.length) return Promise.resolve();
+    var all = S.project.settings.customItems = Object.assign({}, S.project.settings.customItems || {}), ch = false;
+    list.forEach(function (x) {
+      var t = String(x.t || '').trim(); if (!t || !x.k) return;
+      var a = all[x.k] = (all[x.k] || []).slice();
+      if (a.indexOf(t) < 0) { a.push(t); ch = true; }
+    });
+    return ch ? S.saveProject() : Promise.resolve();
+  };
+  S.setCustomItems = function (k, arr) {
+    var all = S.project.settings.customItems = Object.assign({}, S.project.settings.customItems || {});
+    if (arr && arr.length) all[k] = arr.slice(); else delete all[k];
+    return S.saveProject();
+  };
   S.setVisibleColumns = function (keys) { S.project.settings.visibleColumns = keys; return S.saveProject(); };
 
   /* ---- 장비조사 행 ----

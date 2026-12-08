@@ -14,7 +14,7 @@
   var SLOT_NAME = { 'new': '현재 사진', old: '이전 사진' };
   // 보조 기기가 바꿀 수 있는 칸 (그 밖의 값은 무시)
   var EDIT_KEYS = ['floor', 'location', 'member', 'nonStructSub', 'defectType', 'defectSub', 'customType', 'customSub',
-    'width', 'length', 'qty', 'progress', 'leak', 'cause', 'gridCol', 'origNo', 'remark', 'markColor'];
+    'typeVer', 'crackSub', 'customCrack', 'width', 'length', 'qty', 'progress', 'leak', 'cause', 'gridCol', 'origNo', 'remark', 'markColor'];
   // (사진번호·파일명은 원본이 자동으로 매기므로 보조 기기가 바꾸지 않는다)
 
   function B() {
@@ -58,6 +58,7 @@
     p.floors.forEach(function (f) { var id = DM.planCore && DM.planCore.planOf(f); if (id) plans[f] = id; });
     return {
       project: { id: p.id, name: p.name }, floors: p.floors.slice(), plans: plans, at: Date.now(), legend: p.settings.planLegend || [],
+      customItems: p.settings.customItems || {}, // 현장 전용 항목 (보조 기기 단계별 입력에도 같은 버튼)
       rows: S.defects.map(function (d) {
         var r = pick(d, EDIT_KEYS);
         r.id = d.id; r.no = d.no; r.typeShape = d.typeShape || '';
@@ -222,9 +223,9 @@
     if (!d) { reply(m.peer, Object.assign(base, { ok: false, code: 'NOT_FOUND', msg: '원본 기기에서 그 마킹을 찾지 못했습니다.' })); return; }
     var t = curTarget();
     if (t && t.id === d.id) { reply(m.peer, Object.assign(base, { ok: false, code: 'EDITING', no: d.no, msg: '원본 기기에서 No.' + d.no + ' 편집창이 열려 있어 저장하지 못했습니다. 원본에서 편집창을 닫은 뒤 다시 저장하세요.' })); return; }
-    var patch = pick(hd.patch || {}, EDIT_KEYS);
+    var patch = pick(hd.patch || {}, EDIT_KEYS), adds = Array.isArray((hd.patch || {})._addCustom) ? hd.patch._addCustom : [];
     if (patch.floor && S.project.floors.indexOf(patch.floor) < 0) delete patch.floor;
-    return S.updateDefect(d.id, patch, { remote: true }).then(function () {
+    return S.addCustomItems(adds).then(function () { return S.updateDefect(d.id, patch, { remote: true }); }).then(function () {
       remember(hd.uid);
       var cur = S.defects.find(function (x) { return x.id === d.id; }) || d;
       reply(m.peer, Object.assign(base, { ok: true, no: cur.no }));
@@ -417,9 +418,11 @@
     if (!row || !ph.list) return;
     var copy = JSON.parse(JSON.stringify(row));
     (quick ? DM.quickDefect : DM.openDefectEditor)(row.id, {
-      row: copy, floors: ph.list.floors || [], legend: ph.list.legend || [],
+      row: copy, floors: ph.list.floors || [], legend: ph.list.legend || [], customItems: ph.list.customItems || {},
       onSave: function (patch) {
-        var p = {}; Object.keys(patch).forEach(function (k) { if (EDIT_KEYS.indexOf(k) >= 0) p[k] = patch[k]; });
+        var p = {}; Object.keys(patch).forEach(function (k) { if (EDIT_KEYS.indexOf(k) >= 0 || k === '_addCustom') p[k] = patch[k]; });
+        // 새로 넣은 현장 전용 항목은 다음 목록을 받기 전에도 이 기기에서 바로 보이게
+        (p._addCustom || []).forEach(function (x) { var ci = ph.list.customItems = ph.list.customItems || {}, a = ci[x.k] = ci[x.k] || []; if (a.indexOf(x.t) < 0) a.push(x.t); });
         if (!Object.keys(p).length) return;
         return request({ t: 'edit', id: row.id, patch: p }).then(function () { ui.toast('원본 기기로 보냈습니다…'); });
       },

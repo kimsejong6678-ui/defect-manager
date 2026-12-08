@@ -30,7 +30,8 @@
   DM.excelRow = function (d) {
     var ty = String(d.typeShape || DM.combineTypeText(d)).trim();
     var sub = d.member === '비구조요소' && d.nonStructSub && d.nonStructSub !== '없음' ? d.nonStructSub : '';
-    if (sub && ty.indexOf(sub) !== 0) ty = sub + ' ' + ty;
+    // 예전 행만 구분 이름을 앞에 붙인다 (새 규칙 typeVer 2 는 typeShape 에 이미 들어 있음 → 두 번 붙지 않게)
+    if (sub && !(d.typeVer >= DM.TYPE_VER) && ty.indexOf(sub) !== 0) ty = sub + ' ' + ty;
     var pr = String(d.progress || '').trim() || '-';
     if (pr === '보수') pr = '보수완료';
     var pn = cellVal(d.photoNo, '');

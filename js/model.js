@@ -1,7 +1,7 @@
 /* 데이터 모델: PC v12 결함표(17컬럼)와 1:1 대응. 순수 로직만 있고 DOM/DB 의존 없음. */
 (function (DM) {
   'use strict';
-  DM.VERSION = '18.26.5';
+  DM.VERSION = '18.29.0';
   DM.uid = function (p) { return (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
 
   // PC app.py COLUMNS / COL_WIDTHS 와 동일한 순서·이름
@@ -18,19 +18,157 @@
   ];
 
   // 선택지 (v17 모바일 + PC 기본값)
+  /* 결함 입력 규칙 (18.28.0, 앱반영_명세_결함입력.md): 위치 → 부재 → (비구조요소면) 구분 → 기본 결함 → 추가 결함.
+     typeVer 2 인 행만 새 규칙으로 글자를 만든다. 예전 행(typeVer 없음)은 예전 글자 그대로 (편집창을 열면 migrateType 으로 옮김).
+     여러 개 고른 추가 결함은 defectSub 에 '|' 로 이어 저장. '+입력' = 직접 입력(글자는 customType/customSub/customCrack). */
+  DM.TYPE_VER = 2;
   DM.LOCATIONS = ['-', '천장'];
-  DM.MEMBERS = ['슬래브', '큰보', '작은보', '벽체', '기둥', '비구조요소'];
-  DM.NONSTRUCT_SUBS = ['없음', '조적벽체', '파라펫', '바닥'];
+  DM.MEMBERS = ['슬래브', '큰보', '작은보', '드롭패널', '벽체', '기둥', '비구조요소'];
+  DM.MEMBERS_BY_LOC = { '천장': ['슬래브', '큰보', '작은보', '드롭패널', '비구조요소'], '-': ['벽체', '기둥', '비구조요소'] };
+  DM.NS_BY_LOC = { '천장': ['마감재', '+입력'], '-': ['조적벽체', '바닥', '벽체', '파라펫', '난간', '마감재', '이질접합부 이격', '+입력'] };
+  DM.NONSTRUCT_SUBS = DM.NS_BY_LOC['-'];
   DM.PROGRESS = ['-', '신규', '보수', '재균열', '진행성', '삭제', '조사불가'];
   DM.LEAK = ['-', '흔적있음', '진행중'];
-  DM.DEFECT_TYPES = ['수직 균열', '수평 균열', '경사 균열', '누수흔적', '철근노출', '콘크리트', '마감재', '균열', '이질접합부 이격', '층간 균열', '+입력'];
   DM.DEFAULT_CAUSE = '건조수축에 의한 노후화';
-  DM.subOptions = function (t) {
-    if (t === '수직 균열') return ['없음', '+수평', '+경사', '+수평, 경사'];
-    if (t === '수평 균열') return ['없음', '+경사'];
-    if (t === '콘크리트') return ['없음', '+박리·박락', '+박리', '+박락', '+박리·박락 및 철근노출', '+박리 및 철근노출', '+박락 및 철근노출'];
-    if (t === '마감재') return ['없음', '+박리·박락', '+박리', '+박락', '+누수흔적', '+균열', '+이격', '+탈락', '+파손', '+고정불량', '+들뜸', '+입력'];
-    return ['없음'];
+  // 발생원인 목록 (같은 순위 = 같은 묶음, 묶음 안은 빈도순 — 결함_종류_정리.xlsx 시트 5)
+  DM.CAUSE_RANKS = [
+    { label: '기본값', list: ['건조수축에 의한 노후화'] },
+    { label: '2순위', list: ['외부 우수유입', '외부 수분유입'] },
+    { label: '3순위', list: ['외기에 노출 및 노후화', '외기 노출 및 환경 변화'] },
+    { label: '4순위', list: ['온·습도변화', '결로현상 및 습기', '외력에 의한 파손'] },
+    { label: '5순위', list: ['초기 타설불량'] },
+  ];
+  DM.CAUSES = DM.CAUSE_RANKS.reduce(function (a, r) { return a.concat(r.list); }, []);
+  var BASE_STRUCT = ['균열', '철근노출', '콘크리트', '누수흔적', '+입력'];
+  var BASE_BY_NS = { '조적벽체': ['균열', '마감재', '누수흔적', '+입력'], '바닥': ['균열', '마감재', '물고임', '타일', '방수층 들뜸', '+입력'],
+    '벽체': ['마감재', '타일', '+입력'], '파라펫': ['균열', '누수흔적', '+입력'], '마감재': ['마감재', '+입력'] };
+  var FIXED_BASE = { '난간': '난간', '이질접합부 이격': '이질접합부 이격', '+입력': '+입력' }; // 기본 결함 화면 없음
+  DM.CRACK_DIRS = ['수직', '수평', '경사'];
+  DM.CRACK_SUBS = ['-', '수직', '수평', '경사', '망상', '층간', '개구부', '휨', '+입력'];
+  var SUB_BY_BASE = { '균열': DM.CRACK_SUBS,
+    '마감재': ['균열', '누수흔적', '박리', '박락', '탈락', '파손', '이격', '들뜸', '고정불량', '+입력'],
+    '콘크리트': ['재료 분리', '박리', '박락', '철근노출', '+입력'], '누수흔적': ['-', '백태', '+입력'],
+    '타일': ['파손', '들뜸', '균열', '+입력'], '난간': ['부식', '파손', '+입력'] };
+  DM.DEFECT_TYPES = ['균열', '철근노출', '콘크리트', '누수흔적', '마감재', '물고임', '타일', '방수층 들뜸', '난간', '이질접합부 이격', '+입력'];
+  DM.optLabel = function (o) { return o === '+입력' ? '직접 입력' : o; };
+  DM.splitSub = function (s) { return String(s || '').split('|').filter(function (x) { return x && x !== '없음'; }); };
+  DM.isNS = function (d) { return d.member === '비구조요소'; };
+  DM.memberOptions = function (loc) { return DM.MEMBERS_BY_LOC[loc === '천장' ? '천장' : '-']; };
+  DM.nsOptions = function (loc) { return DM.NS_BY_LOC[loc === '천장' ? '천장' : '-']; };
+  DM.fixedBase = function (d) { return DM.isNS(d) ? (FIXED_BASE[d.nonStructSub] || null) : null; };
+  DM.baseOptions = function (d) {
+    if (DM.isNS(d)) return BASE_BY_NS[d.nonStructSub] || ['균열', '마감재', '누수흔적', '+입력'];
+    return d.member === '드롭패널' ? ['균열', '누수흔적', '+입력'] : BASE_STRUCT;
+  };
+  // 추가 결함 선택지 (없으면 null). 천장 마감재의 균열 = '균열'·'망상 균열' 두 버튼
+  DM.subOptions = function (d) {
+    var o = SUB_BY_BASE[d.defectType];
+    if (!o) return null;
+    if (d.defectType === '마감재' && d.location === '천장') o = ['균열', '망상 균열'].concat(o.slice(1));
+    return o;
+  };
+  // 고르는 방식: crack(수직·수평·경사만 함께, 나머지는 하나만) · multi(여러 개) · one(하나만)
+  DM.subMode = function (base) { return base === '균열' ? 'crack' : base === '누수흔적' ? 'one' : 'multi'; };
+  DM.toggleSub = function (mode, list, o) {
+    list = list.slice(); var at = list.indexOf(o);
+    if (mode === 'one') return at >= 0 ? [] : [o];
+    if (mode === 'crack' && DM.CRACK_DIRS.indexOf(o) < 0) return at >= 0 ? [] : [o];
+    if (mode === 'crack') list = list.filter(function (x) { return DM.CRACK_DIRS.indexOf(x) >= 0; });
+    if (at >= 0) list.splice(list.indexOf(o), 1); else list.push(o);
+    return list;
+  };
+  function trimS(s) { return String(s || '').trim(); }
+  DM.joinAnd = function (a) { return a.length < 2 ? (a[0] || '') : a.slice(0, -1).join(', ') + ' 및 ' + a[a.length - 1]; };
+  // 균열 글자: 수직, 수평 균열 / 망상 균열 / '-' = 균열 / 직접 입력은 친 그대로
+  /* 현장 전용 항목 (project.settings.customItems = { 화면 키: ['글자', …] }).
+     화면 키: 'ns' 구분 / 'base' 기본 결함 / 'sub:<기본 결함>' 추가 결함 (마감재의 균열 모양 = 'sub:균열').
+     구분·기본 결함 화면에서 고르면 '+입력' + 글자(여러 개면 "A, B 및 C"), 추가 결함 화면에서는 그 글자가 defectSub 항목. */
+  DM.customKey = function (screen, d) { return screen === 'sub' ? 'sub:' + (d.defectType || '') : screen === 'crack' ? 'sub:균열' : screen; };
+  DM.customList = function (items, key) { return ((items || {})[key] || []).slice(); };
+  // 선택지 끝(직접 입력 앞)에 현장 전용 항목을 넣는다
+  DM.withCustom = function (opts, extra) {
+    if (!opts || !extra || !extra.length) return opts;
+    var at = opts.indexOf('+입력'), add = extra.filter(function (x) { return opts.indexOf(x) < 0; });
+    return at < 0 ? opts.concat(add) : opts.slice(0, at).concat(add, opts.slice(at));
+  };
+  function knownSub(base, x) { var o = SUB_BY_BASE[base] || []; return o.indexOf(x) >= 0 || x === '망상 균열'; }
+  DM.crackText = function (list, custom) {
+    if (list.indexOf('+입력') >= 0) return trimS(custom) || '균열';
+    var own = list.filter(function (x) { return DM.CRACK_SUBS.indexOf(x) < 0; });
+    if (own.length) return own[0]; // 현장 전용 항목: 친 그대로
+    var dirs = DM.CRACK_DIRS.filter(function (x) { return list.indexOf(x) >= 0; });
+    if (dirs.length) return dirs.join(', ') + ' 균열';
+    var ex = list.filter(function (x) { return x !== '-'; })[0];
+    return ex ? ex + ' 균열' : '균열';
+  };
+  DM.combineV2 = function (d) {
+    var ns = DM.isNS(d) ? trimS(d.nonStructSub) : '', base = d.defectType || '';
+    if (ns === '+입력') return trimS(d.customType) || '직접입력';
+    var subs = DM.splitSub(d.defectSub), cs = trimS(d.customSub), core;
+    if (base === '+입력') core = trimS(d.customType) || '직접입력';
+    else if (base === '균열') core = DM.crackText(subs, cs);
+    else if (base === '누수흔적') {
+      var lk = subs.map(function (x) { return x === '+입력' ? cs : x; }).filter(function (x) { return x && x !== '-'; });
+      core = '누수흔적' + (lk.length ? ' 및 ' + DM.joinAnd(lk) : '');
+    }
+    else if (base === '마감재') {
+      var it = [], leak = false, pb = false;
+      subs.forEach(function (x) {
+        if (x === '누수흔적') leak = true;
+        else if (x === '박리' || x === '박락') { if (!pb) { pb = true; it.push(subs.indexOf('박리') >= 0 && subs.indexOf('박락') >= 0 ? '박리·박락' : x); } }
+        else if (x === '균열' && d.location !== '천장') it.push(DM.crackText(DM.splitSub(d.crackSub), d.customCrack));
+        else if (x === '+입력') { if (cs) it.push(cs); }
+        else it.push(x);
+      });
+      var s = it.join(', ');
+      if (leak) s = s ? s + ' 및 누수흔적' : '누수흔적';
+      core = '마감재' + (s ? ' ' + s : '');
+    } else if (base === '콘크리트') {
+      var a = [], hb = subs.indexOf('박리') >= 0, hk = subs.indexOf('박락') >= 0;
+      if (hb || hk) a.push(hb && hk ? '박리·박락' : hb ? '박리' : '박락');
+      ['재료 분리', '철근노출'].forEach(function (x) { if (subs.indexOf(x) >= 0) a.push(x); });
+      subs.forEach(function (x) { if (!knownSub('콘크리트', x)) a.push(x); }); // 현장 전용 항목
+      if (subs.indexOf('+입력') >= 0 && cs) a.push(cs);
+      core = '콘크리트' + (a.length ? ' ' + DM.joinAnd(a) : '');
+    } else {
+      var b = subs.map(function (x) { return x === '+입력' ? cs : x; }).filter(function (x) { return x && x !== '-'; });
+      core = base + (b.length ? ' ' + DM.joinAnd(b) : '');
+    }
+    // 구분 이름을 앞에 (마감재·이질접합부 이격은 겹치지 않게, 이미 그 이름으로 시작하면 그대로)
+    if (ns && ns !== '없음' && ns !== '마감재' && ns !== '이질접합부 이격' && core.indexOf(ns) !== 0) core = ns + ' ' + core;
+    return core;
+  };
+  /* 예전 행(typeVer 없음) → 새 값. 새 규칙으로 만든 글자가 예전 결함표 글자(비구조 앞말 포함)와 똑같을 때만 옮기고,
+     아니면 글자를 그대로 직접 입력으로 둔다 → 결함표 글자는 절대 바뀌지 않는다. */
+  DM.migrateType = function (d) {
+    if (d.typeVer >= DM.TYPE_VER) return d;
+    var old = DM.combineTypeText(d).replace(/\s*\(보수완료\)\s*$/, '').trim();
+    var ns = DM.isNS(d) && d.nonStructSub && d.nonStructSub !== '없음' ? d.nonStructSub : '';
+    var want = ns && old.indexOf(ns) !== 0 ? ns + ' ' + old : old;
+    var core = ns && old.indexOf(ns + ' ') === 0 ? old.slice(ns.length + 1) : old;
+    var c = Object.assign({}, d, { typeVer: DM.TYPE_VER, defectSub: '', customType: '', customSub: '', crackSub: '', customCrack: '' });
+    if (DM.isNS(d) && !ns && core === '이질접합부 이격') { c.nonStructSub = '이질접합부 이격'; c.defectType = core; }
+    else {
+      var m = core.match(/^(.*?)\s*균열$/), w = core.split(' ');
+      if (m && !/[·및]/.test(m[1])) {
+        c.defectType = '균열';
+        var p = m[1] ? m[1].split(/,\s*/) : ['-'];
+        c.defectSub = p.join('|');
+      } else if (core === '누수흔적 및 백태') { c.defectType = '누수흔적'; c.defectSub = '백태'; }
+      else if (w[0] === '마감재' || w[0] === '콘크리트') {
+        c.defectType = w[0];
+        var rest = w.slice(1).join(' ');
+        c.defectSub = rest ? rest.replace(/ 및 /g, ', ').split(', ').reduce(function (a, x) { return a.concat(x === '박리·박락' ? ['박리', '박락'] : [x]); }, []).join('|') : '';
+      } else c.defectType = core;
+      if (c.defectType === '누수흔적' && !c.defectSub) c.defectSub = '-';
+    }
+    var ok = DM.combineV2(c) === want;
+    if (ok && !DM.fixedBase(c) && DM.baseOptions(c).indexOf(c.defectType) < 0) ok = false;
+    var so = DM.subOptions(c) || [];
+    if (ok && DM.splitSub(c.defectSub).some(function (x) { return so.indexOf(x) < 0; })) ok = false;
+    if (!ok) { c = Object.assign({}, d, { typeVer: DM.TYPE_VER, defectType: '+입력', defectSub: '', customType: ns && want.indexOf(ns + ' ') === 0 ? want.slice(ns.length + 1) : want, customSub: '', crackSub: '', customCrack: '' }); }
+    Object.assign(d, c);
+    return DM.refreshType(d);
   };
 
   // PC drawing_cad.py DEFECT_LEGEND (위치도 마킹 범례 9종)
@@ -169,7 +307,8 @@
     return inp;
   };
 
-  DM.combineTypeText = function (d) { // v17 combineDefectTypeText
+  DM.combineTypeText = function (d) { // typeVer 2 = 새 규칙, 그 밖은 v17 combineDefectTypeText
+    if (d.typeVer >= DM.TYPE_VER) return DM.combineV2(d);
     const t = d.defectType || '수직 균열', sub = d.defectSub || '없음';
     if (t === '+입력') return String(d.customType || '직접입력').trim();
     if (!sub || sub === '없음') return t;
@@ -195,7 +334,7 @@
       id: DM.uid('d_'), projectId: projectId, seq: 1e9,
       floor: '1F', location: '-', no: 0, origNo: '', gridCol: '',
       member: '벽체', nonStructSub: '없음',
-      defectType: '수직 균열', defectSub: '없음', customType: '', customSub: '', typeShape: '',
+      typeVer: DM.TYPE_VER, defectType: '균열', defectSub: '수직', customType: '', customSub: '', crackSub: '', customCrack: '', typeShape: '',
       width: '', length: '', qty: '1', progress: '-', leak: '-',
       cause: DM.DEFAULT_CAUSE, photoNo: '', remark: '', fileName: '', folderName: '',
       x: null, y: null,                    // 위치도 좌표(0~1 비율). 3단계에서 사용

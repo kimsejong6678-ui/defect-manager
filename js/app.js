@@ -93,6 +93,33 @@
         }) }, [h('option', { value: 'right' }, '오른쪽 (기본)'), h('option', { value: 'left' }, '왼쪽 (왼손잡이 모드)')])),
       h('p', { class: 'sub' }, '위치도의 도구 버튼을 도면 옆 세로 막대로 두고, 마킹을 찍거나 누르면 나오는 결함·장비·전경 입력창은 그 막대 위로 겹쳐 띄웁니다(화면 폭의 30%). 폭이 좁은 화면(폰 세로)에서는 입력창은 아래에서, 도구는 위쪽 한 줄입니다.')));
 
+    // 현장 전용 항목 (지금 연 현장만): 직접 입력에서 [이 현장 목록에 추가] 한 것. 순서 바꾸기·지우기
+    if (S.project) {
+      var ciCard = h('section', { class: 'card' });
+      var ciName = function (k) { return k === 'ns' ? '비구조요소 구분' : k === 'base' ? '기본 결함' : k === 'sub:균열' ? '균열 모양 (추가 결함)' : k.replace(/^sub:/, '') + ' 추가 결함'; };
+      var ciPaint = function () {
+        var all = S.project.settings.customItems || {}, keys = Object.keys(all).filter(function (k) { return (all[k] || []).length; });
+        ciCard.textContent = '';
+        ciCard.appendChild(h('h3', null, '현장 전용 항목 — ' + S.project.name));
+        ciCard.appendChild(h('p', { class: 'sub' }, '결함 입력의 직접 입력 칸에서 [이 현장 목록에 추가]를 체크하면 다음부터 그 화면 끝(직접 입력 앞)에 ★ 버튼으로 나옵니다. 이 현장에서만 쓰이고, 백업과 보조 기기에도 같이 갑니다.'));
+        if (!keys.length) { ciCard.appendChild(h('p', { class: 'sub' }, '아직 없습니다.')); return; }
+        keys.forEach(function (k) {
+          var a = all[k].slice();
+          var mv = function (i, to) { var b = a.slice(), x = b.splice(i, 1)[0]; if (to !== null) b.splice(to, 0, x); return S.setCustomItems(k, b).then(ciPaint); };
+          ciCard.appendChild(h('div', { class: 'fld full' }, h('span', null, ciName(k)),
+            h('div', null, a.map(function (t, i) {
+              return h('div', { class: 'toolbar' }, h('span', { class: 'grow' }, '★ ' + t),
+                h('button', { class: 'btn small', disabled: i === 0, onclick: ui.guard(function () { return mv(i, i - 1); }) }, '▲'),
+                h('button', { class: 'btn small', disabled: i === a.length - 1, onclick: ui.guard(function () { return mv(i, i + 1); }) }, '▼'),
+                h('button', { class: 'btn small danger', onclick: ui.guard(function () {
+                  return ui.confirm('"' + t + '" 을(를) 이 현장 목록에서 지울까요? (이미 입력한 결함 글자는 그대로)', '지우기', true).then(function (ok) { if (ok) return mv(i, null); });
+                }) }, '지우기'));
+            }))));
+        });
+      };
+      ciPaint(); box.appendChild(ciCard);
+    }
+
     if (DM.bt && DM.bt.available()) {
       var tb = DM.bt.tabletState(), pb = DM.bt.phoneState();
       box.appendChild(h('section', { class: 'card' }, h('h3', null, '블루투스 동시 작업 (원본 기기 ↔ 보조 기기)'),
