@@ -11,6 +11,7 @@
   var KIND = {
     defect: { title: '결함위치도', rows: function (f) { return S.defects.filter(function (d) { return d.floor === f; }); },
       plan: function (f) { var p = (S.project.plans || {})[f] || {}; return p.base || null; },
+      src: function (f) { var p = (S.project.plans || {})[f] || {}; return p.baseSrc || null; },
       draw: function (ctx, W, H, fr, rows, floor) { // 덮개(빗금 사각형) → 전경 화살표 → 결함 마킹
         DM.planCore.drawCoversOn(ctx, W, H, fr, DM.planCore.coversOf(floor));
         if (DM.views) DM.views.drawOn(ctx, W, H, DM.planCore.markD({ W: W, H: H, frame: fr }), floor);
@@ -18,6 +19,7 @@
       } },
     equip: { title: '장비조사위치도', rows: function (f) { return S.equips.filter(function (e) { return e.floor === f; }); },
       plan: function (f) { var p = (S.project.plans || {})[f] || {}; return p.equip || p.base || null; },
+      src: function (f) { var p = (S.project.plans || {})[f] || {}; return p.equip ? p.equipSrc || null : p.baseSrc || null; },
       draw: function (ctx, W, H, fr, rows) { DM.equipDraw.drawMarksOn(ctx, W, H, fr, rows); } },
   };
 
@@ -43,7 +45,7 @@
       if (!r[0]) throw new Error(floor + ' 도면 그림을 찾지 못했습니다.');
       return loadImg(r[0]).then(function (o) {
         var img = o.img, W = img.naturalWidth, H = img.naturalHeight;
-        var fr = (r[1] && r[1].frame !== undefined) ? r[1].frame : DM.planCore.frameFor(imgId, img);
+        var fr = (r[1] && r[1].frameV === DM.planCore.FRAME_V) ? r[1].frame : DM.planCore.frameFor(imgId, img);
         var c = document.createElement('canvas'); c.width = W; c.height = H;
         var ctx = c.getContext('2d');
         ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
@@ -81,8 +83,219 @@
     return new Blob(parts, { type: 'application/pdf' });
   }
 
+  /* ---------- 선명한 PDF (18.31.0) ----------
+     바탕 = 원본 도면 PDF 페이지 그대로(벡터: 선·글자 확대해도 깨끗). 원본이 없는 도면(예전에 불러온 것·그림 파일)은 도면 그림.
+     마킹 = 화면·그림 내보내기와 같은 그리기 함수(KIND.draw)를 '기록용 캔버스'에 그리게 해서 PDF 도형 명령으로 옮긴다
+     → 모양·크기·위치가 그림 내보내기와 똑같고, 도형이라 확대해도 깨끗하다.
+     글꼴: 번호 = DejaVu Sans(Verdana 계열), 굵은 영문(장비 박스) = Helvetica-Bold(Arial 계열, PDF 기본 글꼴), 한글 = 나눔고딕 Bold(글자 윤곽선을 도형으로).
+     라이브러리: pdf-lib + fontkit (www/lib/pdflib, MIT) — 내보낼 때만 불러온다. 라이선스: www/오픈소스_라이선스.txt */
+  function loadScript(src) {
+    return new Promise(function (res, rej) {
+      var s = document.createElement('script'); s.src = src; s.onload = res;
+      s.onerror = function () { rej(new Error('PDF 도구를 불러오지 못했습니다 (' + src + ').')); };
+      document.head.appendChild(s);
+    });
+  }
+  function pdfLibs() {
+    if (!pdfLibs.p) pdfLibs.p = (window.PDFLib ? Promise.resolve() : loadScript('lib/pdflib/pdf-lib.min.js'))
+      .then(function () { return window.fontkit ? null : loadScript('lib/pdflib/fontkit.umd.min.js'); });
+    return pdfLibs.p.catch(function (e) { pdfLibs.p = null; throw e; });
+  }
+  function fetchBytes(path) {
+    return fetch(path).then(function (r) { if (!r.ok) throw new Error('글꼴 파일을 읽지 못했습니다 (' + path + ').'); return r.arrayBuffer(); });
+  }
+  function nf(v) { var s = (Math.round(v * 1000) / 1000).toFixed(3); return s.replace(/\.?0+$/, '') || '0'; }
+  function mul(a, b) { return [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]; }
+  function inv(m) { var d = m[0] * m[3] - m[1] * m[2]; return [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d]; }
+  function rgbOf(c) {
+    c = String(c || '#000').trim(); var m;
+    if ((m = /^#([0-9a-f]{3})$/i.exec(c))) c = '#' + m[1].split('').map(function (x) { return x + x; }).join('');
+    if ((m = /^#([0-9a-f]{6})/i.exec(c))) return [0, 2, 4].map(function (i) { return parseInt(m[1].substr(i, 2), 16) / 255; });
+    if ((m = /rgba?\(([^)]+)\)/i.exec(c))) return m[1].split(',').slice(0, 3).map(function (x) { return Math.max(0, Math.min(255, parseFloat(x))) / 255; });
+    return c === 'white' ? [1, 1, 1] : [0, 0, 0];
+  }
+  // 글꼴의 위(asc)·아래(desc) 높이, em 비율 (넣은 글꼴 = fontkit, PDF 기본 글꼴 = AFM 수치)
+  function emBox(f) {
+    var e = f.embedder || {}, ft = e.font || {};
+    if (ft.unitsPerEm) return { asc: ft.ascent / ft.unitsPerEm, desc: Math.abs(ft.descent) / ft.unitsPerEm };
+    if (ft.Ascender) return { asc: ft.Ascender / 1000, desc: Math.abs(ft.Descender) / 1000 };
+    return { asc: 0.8, desc: 0.2 };
+  }
+  // 캔버스 2D 그리기 명령을 PDF 내용 명령으로 기록 (마킹 그리기에 쓰는 것만)
+  function recorder(doc, page, F) {
+    var PROPS = ['fillStyle', 'strokeStyle', 'lineWidth', 'lineCap', 'lineJoin', 'globalAlpha', 'font', 'textAlign', 'textBaseline'];
+    var ops = [], m = [1, 0, 0, 1, 0, 0], stack = [], path = [], cp = [0, 0], gsKeys = {}, fKeys = {};
+    var ctx = { fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter', globalAlpha: 1, font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic' };
+    function P(x, y) { return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; }
+    function pt(x, y, op) { var p = P(x, y); path.push(nf(p[0]) + ' ' + nf(p[1]) + ' ' + op); }
+    function bez(c1, c2, e) { var a = P(c1[0], c1[1]), b = P(c2[0], c2[1]), c = P(e[0], e[1]); path.push([a, b, c].map(function (p) { return nf(p[0]) + ' ' + nf(p[1]); }).join(' ') + ' c'); cp = e; }
+    function scl() { return Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])); }
+    function alpha() {
+      var a = Math.round(Math.max(0, Math.min(1, ctx.globalAlpha)) * 1000) / 1000;
+      if (a >= 1) return '';
+      if (!gsKeys[a]) gsKeys[a] = page.node.newExtGState('GS', doc.context.register(doc.context.obj({ Type: 'ExtGState', ca: a, CA: a }))).toString();
+      return gsKeys[a] + ' gs ';
+    }
+    function col(c, op) { return rgbOf(c).map(nf).join(' ') + ' ' + op; }
+    function lineSt() { return nf(Math.max(0.01, ctx.lineWidth * scl())) + ' w ' + ({ round: 1, square: 2 }[ctx.lineCap] || 0) + ' J ' + ({ round: 1, bevel: 2 }[ctx.lineJoin] || 0) + ' j'; }
+    function fontKey(f) { var k = f.name; if (!fKeys[k]) fKeys[k] = page.node.newFontDictionary(f.name, f.ref).toString(); return fKeys[k]; }
+    function text(t, x, y, halo) {
+      t = String(t); if (!t) return;
+      var size = parseFloat((/([\d.]+)px/.exec(ctx.font) || [])[1]) || 10, bold = /(^|\s)(bold|[6-9]00)(\s|$)/.test(ctx.font);
+      var ko = /[^\x00-\x7e·]/.test(t), f = ko ? F.ko : bold ? F.box : F.num;
+      // 캔버스와 같은 기준: 글꼴 위·아래 높이(em 상자)의 가운데 = 'middle'. (pdf-lib heightAtSize 는 descender:false 계산이 틀려 직접 계산)
+      var run = ko ? f.layout(t) : null, ku = ko ? size / f.unitsPerEm : 0;
+      var w = ko ? run.advanceWidth * ku : f.widthOfTextAtSize(t, size), em = ko ? { asc: f.ascent / f.unitsPerEm, desc: Math.abs(f.descent) / f.unitsPerEm } : emBox(f), A = em.asc / (em.asc + em.desc) * size;
+      var dx = ctx.textAlign === 'center' ? -w / 2 : (ctx.textAlign === 'right' || ctx.textAlign === 'end') ? -w : 0;
+      var by = ctx.textBaseline === 'middle' ? A - size / 2 : (ctx.textBaseline === 'top' || ctx.textBaseline === 'hanging') ? A : 0;
+      if (ko) { // 한글: 글자 모양(윤곽선)을 도형으로 그린다 — pdf-lib 글꼴 줄이기(subset)가 한글 글자를 빠뜨리는 문제가 있어서
+        var sv = { path: path, cp: cp }, ox0 = x + dx, oy0 = y + by, pen = 0;
+        path = [];
+        run.glyphs.forEach(function (g, gi) {
+          var px = ox0 + pen * ku; pen += run.positions[gi].xAdvance;
+          var Q = function (a, b) { return [px + a * ku, oy0 - b * ku]; };
+          g.path.commands.forEach(function (c) {
+            var a = c.args;
+            if (c.command === 'moveTo') { var p0 = Q(a[0], a[1]); pt(p0[0], p0[1], 'm'); cp = p0; }
+            else if (c.command === 'lineTo') { var p1 = Q(a[0], a[1]); pt(p1[0], p1[1], 'l'); cp = p1; }
+            else if (c.command === 'quadraticCurveTo') { var q = Q(a[0], a[1]), e = Q(a[2], a[3]); ctx.quadraticCurveTo(q[0], q[1], e[0], e[1]); }
+            else if (c.command === 'bezierCurveTo') bez(Q(a[0], a[1]), Q(a[2], a[3]), Q(a[4], a[5]));
+            else if (c.command === 'closePath') path.push('h');
+          });
+        });
+        if (halo) ops.push('q ' + alpha() + col(ctx.strokeStyle, 'RG') + ' ' + nf(Math.max(0.01, ctx.lineWidth * scl())) + ' w 1 J 1 j\n' + path.join('\n') + '\nS Q');
+        else ops.push('q ' + alpha() + col(ctx.fillStyle, 'rg') + '\n' + path.join('\n') + '\nf Q');
+        path = sv.path; cp = sv.cp; return;
+      }
+      var enc = f.encodeText(t).toString(), key = fontKey(f);
+      function one(ox, oy, c) { var tm = mul(m, [size, 0, 0, -size, x + dx + ox, y + by + oy]); ops.push('q ' + alpha() + col(c, 'rg') + ' BT ' + key + ' 1 Tf ' + tm.map(nf).join(' ') + ' Tm ' + enc + ' Tj ET Q'); }
+      if (halo) { var r = ctx.lineWidth / 2; for (var k = 0; k < 8; k++) one(Math.cos(k * Math.PI / 4) * r, Math.sin(k * Math.PI / 4) * r, ctx.strokeStyle); }
+      else one(0, 0, ctx.fillStyle);
+    }
+    Object.assign(ctx, {
+      save: function () { var s = { m: m.slice() }; PROPS.forEach(function (k) { s[k] = ctx[k]; }); stack.push(s); ops.push('q'); },
+      restore: function () { var s = stack.pop(); if (!s) return; m = s.m; PROPS.forEach(function (k) { ctx[k] = s[k]; }); ops.push('Q'); },
+      translate: function (x, y) { m = mul(m, [1, 0, 0, 1, x, y]); },
+      scale: function (a, b) { m = mul(m, [a, 0, 0, b, 0, 0]); },
+      rotate: function (r) { var c = Math.cos(r), s = Math.sin(r); m = mul(m, [c, s, -s, c, 0, 0]); },
+      beginPath: function () { path = []; },
+      moveTo: function (x, y) { pt(x, y, 'm'); cp = [x, y]; },
+      lineTo: function (x, y) { pt(x, y, path.length ? 'l' : 'm'); cp = [x, y]; },
+      quadraticCurveTo: function (qx, qy, x, y) { bez([cp[0] + 2 / 3 * (qx - cp[0]), cp[1] + 2 / 3 * (qy - cp[1])], [x + 2 / 3 * (qx - x), y + 2 / 3 * (qy - y)], [x, y]); },
+      arc: function (cx, cy, r, a0, a1, ccw) {
+        var sw = a1 - a0;
+        if (!ccw && sw < 0) sw += Math.PI * 2; if (ccw && sw > 0) sw -= Math.PI * 2;
+        if (Math.abs(sw) > Math.PI * 2) sw = sw > 0 ? Math.PI * 2 : -Math.PI * 2;
+        ctx.lineTo(cx + r * Math.cos(a0), cy + r * Math.sin(a0));
+        var n = Math.max(1, Math.ceil(Math.abs(sw) / (Math.PI / 2) - 1e-9)), sg = sw / n, k = 4 / 3 * Math.tan(sg / 4), t = a0;
+        for (var i = 0; i < n; i++) {
+          var t2 = t + sg, c0 = Math.cos(t), s0 = Math.sin(t), c2 = Math.cos(t2), s2 = Math.sin(t2);
+          bez([cx + r * (c0 - k * s0), cy + r * (s0 + k * c0)], [cx + r * (c2 + k * s2), cy + r * (s2 - k * c2)], [cx + r * c2, cy + r * s2]);
+          t = t2;
+        }
+      },
+      rect: function (x, y, w, hh) { ctx.moveTo(x, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + hh); ctx.lineTo(x, y + hh); ctx.closePath(); },
+      closePath: function () { if (path.length) path.push('h'); },
+      fill: function () { if (path.length) ops.push('q ' + alpha() + col(ctx.fillStyle, 'rg') + '\n' + path.join('\n') + '\nf Q'); },
+      stroke: function () { if (path.length) ops.push('q ' + alpha() + col(ctx.strokeStyle, 'RG') + ' ' + lineSt() + '\n' + path.join('\n') + '\nS Q'); },
+      clip: function () { if (path.length) ops.push(path.join('\n') + '\nW n'); },
+      fillRect: function (x, y, w, hh) { ctx.beginPath(); ctx.rect(x, y, w, hh); ctx.fill(); },
+      strokeRect: function (x, y, w, hh) { ctx.beginPath(); ctx.rect(x, y, w, hh); ctx.stroke(); },
+      fillText: function (t, x, y) { text(t, x, y, false); },
+      strokeText: function (t, x, y) { text(t, x, y, true); },
+      setLineDash: function () {}, drawImage: function () {}, measureText: function (t) { return { width: F.num.widthOfTextAtSize(String(t), parseFloat((/([\d.]+)px/.exec(ctx.font) || [])[1]) || 10) }; },
+    });
+    return {
+      ctx: ctx,
+      finish: function (cm) {
+        while (stack.length) ctx.restore();
+        var str = 'q ' + cm.map(nf).join(' ') + ' cm\n' + ops.join('\n') + '\nQ\n';
+        page.node.addContentStream(doc.context.register(doc.context.flateStream(str)));
+      },
+    };
+  }
+  function vectorPdf(kind, floors, prog) {
+    var K = KIND[kind], P, doc, F = {}, srcDocs = {}, nVec = 0;
+    return pdfLibs().then(function () {
+      P = window.PDFLib;
+      return P.PDFDocument.create();
+    }).then(function (d) {
+      doc = d; doc.registerFontkit(window.fontkit);
+      doc.setTitle(S.project.name + ' ' + K.title); doc.setCreator('결함조사 매니저 ' + DM.VERSION);
+      return Promise.all([fetchBytes('fonts/DejaVuSans.ttf'), fetchBytes('fonts/NanumGothic-Bold.ttf')]);
+    }).then(function (fb) {
+      F.ko = window.fontkit.create(new Uint8Array(fb[1])); // 한글은 윤곽선으로 그림(글꼴을 PDF 에 넣지 않음)
+      return Promise.all([doc.embedFont(fb[0], { subset: true }), doc.embedFont(P.StandardFonts.HelveticaBold)]);
+    }).then(function (fs) {
+      F.num = fs[0]; F.box = fs[1];
+      var chain = Promise.resolve();
+      floors.forEach(function (f, i) {
+        chain = chain.then(function () { prog('그리는 중… ' + (i + 1) + '/' + floors.length + ' (' + f + ')'); return addFloor(f); });
+      });
+      return chain;
+    }).then(function () {
+      prog('파일 만드는 중…');
+      return doc.save();
+    }).then(function (bytes) { return { blob: new Blob([bytes], { type: 'application/pdf' }), vec: nVec }; });
+
+    function srcDoc(id) {
+      if (!srcDocs[id]) srcDocs[id] = DM.db.get('images', id).then(function (r) {
+        if (!r || !r.blob) return null;
+        return r.blob.arrayBuffer().then(function (ab) { return P.PDFDocument.load(ab, { ignoreEncryption: true }); });
+      }).catch(function (e) { console.warn('원본 PDF 를 읽지 못함', e); return null; });
+      return srcDocs[id];
+    }
+    function addFloor(floor) {
+      var imgId = K.plan(floor), srcId = K.src(floor);
+      return DM.db.get('images', imgId).then(function (rec) {
+        if (!rec) throw new Error(floor + ' 도면 그림을 찾지 못했습니다.');
+        var W = rec.w, H = rec.h, vt = rec.source && rec.source.vt;
+        var needImg = rec.frameV !== DM.planCore.FRAME_V; // 도곽을 지금 방식으로 계산한 적 없으면 그림을 읽어 계산
+        var bg = srcId && vt ? srcDoc(srcId) : Promise.resolve(null);
+        return bg.then(function (sd) {
+          if (sd && rec.source.page >= 1 && rec.source.page <= sd.getPageCount()) {
+            return doc.copyPages(sd, [rec.source.page - 1]).then(function (pp) {
+              var page = doc.addPage(pp[0]);
+              // 원본 페이지 내용을 q…Q 로 감싸 마킹이 원본의 그리기 상태에 영향받지 않게
+              page.node.wrapContentStreams(doc.context.register(doc.context.stream('q\n')), doc.context.register(doc.context.stream('\nQ\n')));
+              nVec++;
+              if (!needImg) return { page: page, cm: inv(vt), fr: rec.frame };
+              return DM.photos.blob(imgId).then(loadImg).then(function (o) { var fr = DM.planCore.frameFor(imgId, o.img); URL.revokeObjectURL(o.url); return { page: page, cm: inv(vt), fr: fr }; });
+            });
+          }
+          // 원본 PDF 가 없는 도면: 도면 그림(마킹 없이)을 바탕으로, 쪽 긴 변 = A3(420mm)
+          return DM.photos.blob(imgId).then(loadImg).then(function (o) {
+            var fr = needImg ? DM.planCore.frameFor(imgId, o.img) : rec.frame;
+            var c = document.createElement('canvas'); c.width = W; c.height = H;
+            var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.drawImage(o.img, 0, 0, W, H);
+            URL.revokeObjectURL(o.url);
+            return toBlob(c, 'image/jpeg', 0.92).then(function (b) { c.width = c.height = 0; return b.arrayBuffer(); }).then(function (ab) { return doc.embedJpg(ab); }).then(function (img) {
+              var s = 1190.55 / Math.max(W, H), page = doc.addPage([W * s, H * s]);
+              page.drawImage(img, { x: 0, y: 0, width: W * s, height: H * s });
+              return { page: page, cm: [s, 0, 0, -s, 0, H * s], fr: fr };
+            });
+          });
+        }).then(function (pg) {
+          var rc = recorder(doc, pg.page, F);
+          K.draw(rc.ctx, W, H, pg.fr, K.rows(floor), floor);
+          rc.finish(pg.cm);
+        });
+      });
+    }
+  }
+
   // floors 를 차례로 그려 { blob, name, mime } (prog: 진행 글)
   function build(kind, floors, fmt, prog) {
+    if (fmt === 'pdf') {
+      var nameP = safe(S.project.name) + '_' + KIND[kind].title + (floors.length === 1 ? '_' + safe(floors[0]) : '') + '.pdf';
+      return vectorPdf(kind, floors, prog).then(function (r) {
+        return { blob: r.blob, name: nameP, mime: 'application/pdf', vec: r.vec, total: floors.length };
+      }, function (e) { // 선명한 PDF 를 못 만들면 예전 그림 방식으로
+        console.error(e); prog('선명한 PDF 를 만들지 못해 그림 방식으로 만듭니다…');
+        return build(kind, floors, 'pdf-img', prog);
+      });
+    }
+    if (fmt === 'pdf-img') fmt = 'pdf';
     if (fmt === 'dxf') return DM.dxf.build(floors, prog, kind); // 마킹만 담은 캐드 파일 (dxf.js)
     var K = KIND[kind], base = safe(S.project.name) + '_' + K.title, outs = [], chain = Promise.resolve();
     floors.forEach(function (f, i) {
@@ -132,6 +345,7 @@
         if (action === 'share' && !native && !DM.fileOut.canShare(out)) throw new Error('이 기기에서는 공유를 쓸 수 없습니다. [저장]을 눌러 주세요.');
         return DM.fileOut[action === 'share' ? 'share' : 'save'](out, prog).then(function (msg) {
           status.textContent = (msg || '공유 창을 열었습니다.') + ' (' + ui.fmtBytes(out.blob.size) + ')'
+            + (out.total && out.vec < out.total ? ' · ' + (out.total - out.vec) + '개 층은 원본 PDF 가 없어 도면이 그림으로 들어갔습니다(18.31.0 전에 불러온 도면·그림 파일). 그 층 도면을 PDF 로 다시 불러오면 선명해집니다.' : '')
             + (out.uncal && out.uncal.length ? ' · 기준점 없는 층(' + out.uncal.join(', ') + ')은 도곽 기준이라 캐드에서 ALIGN 으로 맞춰 주세요.' : '');
         });
       }).catch(function (e) { console.error(e); status.textContent = DM.describeError ? DM.describeError(e) : String(e && e.message || e); })
@@ -148,7 +362,7 @@
         withPlan.indexOf(cur) >= 0 ? radio('scope', 'cur', function () { return scope; }, function (v) { scope = v; }, '지금 층만 (' + cur + ')', '마킹 ' + cnt(cur) + '개') : null,
         radio('scope', 'all', function () { return scope; }, function (v) { scope = v; }, '도면 있는 모든 층 (' + withPlan.length + '개)', withPlan.join(', '))),
       h('div', { class: 'exp-group' }, h('b', null, '형식'),
-        radio('fmt', 'pdf', function () { return fmt; }, function (v) { fmt = v; }, 'PDF', '층마다 한 쪽(A3 비율). 인쇄·보고서용'),
+        radio('fmt', 'pdf', function () { return fmt; }, function (v) { fmt = v; }, 'PDF (선명)', '층마다 한 쪽. 도면은 원본 PDF 그대로, 마킹은 도형으로 — 확대해도 깨끗합니다. 인쇄·보고서용'),
         radio('fmt', 'jpg', function () { return fmt; }, function (v) { fmt = v; }, '이미지 (JPG)', '층마다 그림 파일 하나. 여러 층이면 ZIP 으로 묶습니다'),
         radio('fmt', 'dxf', function () { return fmt; }, function (v) { fmt = v; }, 'DXF (캐드, 마킹만)', kind === 'equip' ? '화살표·지시선·박스·장비 번호(R3 등)를 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함' : '번호 원·점·지시선·덮개·전경을 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함')),
       calibBox(),

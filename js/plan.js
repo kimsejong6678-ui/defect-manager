@@ -115,6 +115,7 @@
       // (기본 'display' 는 앱이 가려지거나 화면이 꺼지면 변환이 멈춘다)
       return page.render({ canvasContext: ctx, viewport: vp, background: 'white', intent: 'print' }).promise.then(function () {
         page.cleanup();
+        c.vt = vp.transform.slice(); // PDF 좌표 → 이 그림 픽셀 (선명한 PDF 내보내기에서 거꾸로 씀)
         return c;
       });
     });
@@ -235,7 +236,9 @@
           return renderPdfPage(doc, k, S.settings.planMaxEdge).then(function (c) {
             note.textContent = '도면을 저장하는 중…';
             return Promise.all([canvasToBlob(c, 'image/png'), thumbOf(c), legendOf(doc, k, c)]).then(function (b) {
-              var rec = { id: DM.uid('img_'), projectId: pid, kind: 'plan', blob: b[0], thumb: b[1], w: c.width, h: c.height, bytes: b[0].size, createdAt: Date.now(), source: { name: file.name, page: k, pages: n }, legend: b[2] };
+              var rec = { id: DM.uid('img_'), projectId: pid, kind: 'plan', blob: b[0], thumb: b[1], w: c.width, h: c.height, bytes: b[0].size, createdAt: Date.now(), source: { name: file.name, page: k, pages: n, vt: c.vt }, legend: b[2] };
+              // 원본 PDF 도 함께 보관 → 위치도 PDF 내보내기에서 도면 선·글자를 원본 그대로(벡터) 쓴다 (18.31.0)
+              rec._src = { id: DM.uid('img_'), projectId: pid, kind: 'plansrc', blob: new Blob([file], { type: 'application/pdf' }), bytes: file.size, createdAt: Date.now(), name: file.name };
               c.width = c.height = 0;
               return rec;
             });
@@ -512,10 +515,23 @@
   var DEF_OFF = { x: -(LB_RAD + DOT_RAD + GAP), y: -0.16 }; // 기본: 점의 왼쪽, 살짝 위 (원과 점이 맞닿게)
   function markD(v) { return MARK_RATIO * frameLong(v); }
 
-  /* 도곽 인식: 도면 그림에서 가장 바깥의 긴 가로선·세로선(그림 폭·높이의 60% 이상 이어진 어두운 선)을 찾아
-     도곽 사각형으로 본다. 결과는 그림 대비 0~1 비율 { x, y, w, h }. 못 찾으면 null → 그림 전체를 도곽으로 쓴다.
+  /* 도곽 인식: 도면 그림의 긴 가로선·세로선(그림 폭·높이의 절반 이상 이어진 어두운 선)으로 네 변이 맞닿는 사각형을 찾아
+     도곽으로 본다. 바깥 용지 테두리와 안쪽 굵은 도곽이 함께 있으면 안쪽 굵은 도곽(18.32.0, FRAME_V 2). 결과는 그림 대비 0~1 비율 { x, y, w, h }. 못 찾으면 null → 그림 전체를 도곽으로 쓴다.
      같은 그림은 다시 계산하지 않게 기억하고, 원본 그림이면 images 레코드(frame)에도 저장한다. */
-  var frameCache = {};
+  var frameCache = {}, FRAME_V = 2; // 인식 방식이 바뀌면 올림 → 저장된 rec.frame 을 다시 계산
+  // 저장된 도곽이 지금 방식으로 계산된 것이면 그대로, 아니면 그림을 읽어 다시 계산 (Promise)
+  function frameOf(imgId, rec) {
+    if (rec && rec.frameV === FRAME_V && rec.frame !== undefined) return Promise.resolve(rec.frame);
+    return DM.photos.blob(imgId).then(function (b) {
+      if (!b) return rec ? rec.frame || null : null;
+      var url = URL.createObjectURL(b), img = new Image();
+      return new Promise(function (res) {
+        img.onload = function () { var f = frameFor(imgId, img); URL.revokeObjectURL(url); res(f); };
+        img.onerror = function () { URL.revokeObjectURL(url); res(rec ? rec.frame || null : null); };
+        img.src = url;
+      });
+    });
+  }
   function frameLong(v) {
     var f = v.frame;
     return f ? Math.max(f.w * v.W, f.h * v.H) : Math.max(v.W, v.H);
@@ -527,7 +543,7 @@
     try { f = detectFrame(img); } catch (_) { f = null; } // 그림을 못 읽으면 그림 전체 기준
     frameCache[key] = f;
     if (key === imgId) DM.db.get('images', imgId).then(function (rec) {
-      if (rec && JSON.stringify(rec.frame) !== JSON.stringify(f)) { rec.frame = f; return DM.db.put('images', rec); }
+      if (rec && (JSON.stringify(rec.frame) !== JSON.stringify(f) || rec.frameV !== FRAME_V)) { rec.frame = f; rec.frameV = FRAME_V; return DM.db.put('images', rec); }
     }).catch(function () { /* 저장 실패해도 다음에 다시 계산하면 된다 */ });
     return f;
   }
@@ -539,22 +555,57 @@
     cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, hh); cx.drawImage(img, 0, 0, w, hh);
     var px = cx.getImageData(0, 0, w, hh).data, dark = new Uint8Array(w * hh);
     for (var i = 0, j = 0; i < dark.length; i++, j += 4) dark[i] = (px[j] * 0.3 + px[j + 1] * 0.59 + px[j + 2] * 0.11) < 140 ? 1 : 0;
-    // 한 줄에서 가장 길게 이어진 어두운 구간 (2px 이하 끊김은 이어진 것으로 본다)
-    function longest(get, n) {
-      var best = 0, run = 0, gap = 0;
+    // 18.32.0: 긴 선을 '선'(이어진 줄 묶음: 위치·굵기·시작·끝)으로 모은 뒤, 네 변이 서로 끝까지 닿는 사각형을 찾는다.
+    //   여러 개면(바깥 얇은 용지 테두리 + 안쪽 굵은 도곽) 선이 굵은 쪽, 같으면 안쪽(네 변 모두 안쪽에 있는 것)을 도곽으로.
+    //   한두 변만 안쪽인 사각형(표제란 구분선 등)은 고르지 않는다.
+    function lines(n, m, get) { // n 줄, 줄 길이 m
+      var out = [], cur = null;
+      for (var i = 0; i < n; i++) {
+        var r = longestAt(function (k) { return get(i, k); }, m);
+        if (r.len >= m * 0.5) {
+          if (cur && i === cur.e + 1 && Math.abs(r.s - cur.s) < m * 0.02) { cur.e = i; cur.end = Math.max(cur.end, r.s + r.len); }
+          else { cur = { b: i, e: i, s: r.s, end: r.s + r.len }; out.push(cur); }
+        }
+      }
+      return out;
+    }
+    function longestAt(get, n) {
+      var best = 0, bs = 0, run = 0, gap = 0, s = 0;
       for (var k = 0; k < n; k++) {
-        if (get(k)) { run += gap + 1; gap = 0; if (run > best) best = run; }
+        if (get(k)) { if (!run) s = k; run += gap + 1; gap = 0; if (run > best) { best = run; bs = s; } }
         else if (run && gap < 2) gap++;
         else { run = 0; gap = 0; }
       }
-      return best;
+      return { len: best, s: bs };
     }
-    var top = -1, bot = -1, left = -1, right = -1, y, x;
-    for (y = 0; y < hh; y++) if (longest(function (k) { return dark[y * w + k]; }, w) >= w * 0.6) { if (top < 0) top = y; bot = y; }
-    for (x = 0; x < w; x++) if (longest(function (k) { return dark[k * w + x]; }, hh) >= hh * 0.6) { if (left < 0) left = x; right = x; }
-    if (top < 0 || left < 0 || bot - top < hh * 0.5 || right - left < w * 0.5) return null;
-    var r4 = function (n) { return Math.round(n * 10000) / 10000; };
-    return { x: r4(left / w), y: r4(top / hh), w: r4((right - left + 1) / w), h: r4((bot - top + 1) / hh) };
+    var HL = lines(hh, w, function (y, k) { return dark[y * w + k]; });
+    var VL = lines(w, hh, function (x, k) { return dark[k * w + x]; });
+    if (HL.length > 12 || VL.length > 12) { // 긴 선이 너무 많으면(그림이 어두운 등) 예전 방식: 가장 바깥
+      HL = [HL[0], HL[HL.length - 1]]; VL = [VL[0], VL[VL.length - 1]];
+    }
+    var tol = Math.max(4, Math.round(Math.max(w, hh) * 0.006)), cands = [];
+    function spans(L, a, b) { return L.s <= a.b + tol && L.end >= b.e + 1 - tol; } // 선이 a 선부터 b 선까지 이어지는가
+    HL.forEach(function (t, i) { HL.slice(i + 1).forEach(function (bt) {
+      VL.forEach(function (l, j) { VL.slice(j + 1).forEach(function (r) {
+        if (bt.b - t.e < hh * 0.5 || r.b - l.e < w * 0.5) return;
+        if (!spans(t, l, r) || !spans(bt, l, r) || !spans(l, t, bt) || !spans(r, t, bt)) return;
+        cands.push({ t: t, bt: bt, l: l, r: r, th: Math.min(t.e - t.b, bt.e - bt.b, l.e - l.b, r.e - r.b) + 1 });
+      }); });
+    }); });
+    if (!cands.length) return null;
+    var outer = cands.reduce(function (a, c) { return (c.r.e - c.l.b) * (c.bt.e - c.t.b) > (a.r.e - a.l.b) * (a.bt.e - a.t.b) ? c : a; });
+    function nested(c) { return c === outer || (c.t !== outer.t && c.bt !== outer.bt && c.l !== outer.l && c.r !== outer.r); }
+    // 안쪽 후보(네 변 모두 바깥 사각형 안쪽) 중 가장 큰 것(표제란으로 나뉜 작은 칸 말고). 바깥 선이 훨씬(1.6배 넘게) 굵을 때만 바깥.
+    var inner = null;
+    cands.forEach(function (c) {
+      if (c === outer || !nested(c)) return;
+      if (!inner || (c.r.b - c.l.e) * (c.bt.b - c.t.e) > (inner.r.b - inner.l.e) * (inner.bt.b - inner.t.e)) inner = c;
+    });
+    var best = inner && outer.th <= inner.th * 1.6 ? inner : outer;
+    // 캐드 도곽처럼 굵은 선의 '가운데'를 도곽 선으로 (픽셀 b..e 의 가운데 = (b + e + 1) / 2)
+    var r5 = function (n) { return Math.round(n * 100000) / 100000; }, mid = function (L) { return (L.b + L.e + 1) / 2; };
+    var top = mid(best.t), bot = mid(best.bt), left = mid(best.l), right = mid(best.r);
+    return { x: r5(left / w), y: r5(top / hh), w: r5((right - left) / w), h: r5((bot - top) / hh) };
   }
   function labelOff(d) {
     return (typeof d.lox === 'number' && typeof d.loy === 'number') ? { x: d.lox, y: d.loy } : DEF_OFF;
@@ -1071,7 +1122,7 @@
         return autoLayout(v, { id: null, x: x, y: y });
       });
     },
-    planOf: planOf, frameLong: frameLong, detectFrame: detectFrame, frameFor: frameFor, drawMarksOn: drawMarksOn,
+    planOf: planOf, frameLong: frameLong, detectFrame: detectFrame, frameFor: frameFor, frameOf: frameOf, FRAME_V: FRAME_V, drawMarksOn: drawMarksOn,
     coversOf: coversOf, drawCoversOn: drawCoversOn, COVER_LABEL: COVER_LABEL, markD: markD, labelOff: labelOff, LB_RAD: LB_RAD, DOT_RAD: DOT_RAD, GAP: GAP,
   };
   // 여러 쪽 PDF 일괄 불러오기(floors.js)용

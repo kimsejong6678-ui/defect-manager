@@ -13,7 +13,7 @@
     var ids = [];
     ds.forEach(function (d) { if (d.oldPhotoId) ids.push(d.oldPhotoId); if (d.newPhotoId) ids.push(d.newPhotoId); (d.audioIds || []).forEach(function (a) { ids.push(a); }); });
     Object.keys(p.plans || {}).forEach(function (f) {
-      var v = p.plans[f] || {}; ['base', 'equip'].forEach(function (k) { if (v[k]) ids.push(v[k]); });
+      var v = p.plans[f] || {}; ['base', 'equip', 'baseSrc', 'equipSrc'].forEach(function (k) { if (v[k]) ids.push(v[k]); });
       (v.views || []).forEach(function (w) { if (w.photoId) ids.push(w.photoId); });
     });
     return ids;
@@ -206,12 +206,20 @@
   // 층 도면 지정/삭제. rec: 저장할 이미지 레코드(null 이면 도면 해제). 이전 도면 이미지는 '사진 정리'에서 지워진다.
   // kind: 'base' = 결함 위치도 도면, 'equip' = 장비조사 위치도 전용 도면(없으면 결함 위치도 도면을 함께 쓴다)
   S.setPlan = function (floor, rec, kind) {
-    var p = S.project, k = kind || 'base';
-    var put = rec ? S._write(function () { return DM.db.put('images', rec); }) : Promise.resolve();
+    var p = S.project, k = kind || 'base', src = rec && rec._src;
+    if (rec) delete rec._src;
+    // 원본 PDF (rec._src): 같은 파일을 여러 층에 쓰면 한 번만 저장 (이름·크기가 같고 아직 쓰는 것)
+    var same = src && Object.keys(p.plans || {}).map(function (f) { var v = p.plans[f] || {}; return [v.baseSrcInfo, v.equipSrcInfo]; })
+      .reduce(function (a, x) { return a.concat(x); }, []).filter(function (x) { return x && x.name === src.name && x.bytes === src.bytes; })[0];
+    var put = rec ? S._write(function () {
+      return DM.db.put('images', rec).then(function () { return src && !same ? DM.db.put('images', src) : null; });
+    }) : Promise.resolve();
     return put.then(function () {
       p.plans = p.plans || {};
       var e = p.plans[floor] = p.plans[floor] || {};
       if (rec) e[k] = rec.id; else delete e[k];
+      if (src) { e[k + 'Src'] = same ? same.id : src.id; e[k + 'SrcInfo'] = { id: e[k + 'Src'], name: src.name, bytes: src.bytes }; }
+      else { delete e[k + 'Src']; delete e[k + 'SrcInfo']; }
       return S.saveProject();
     });
   };

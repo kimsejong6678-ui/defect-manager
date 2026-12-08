@@ -368,6 +368,34 @@
     var src = remote ? remote.row : S.defects.find(function (x) { return x.id === id; });
     if (!src) return;
     var v = { typeVer: DM.TYPE_VER }, hist = [], cur = null;
+    /* 사진 먼저 (18.30.0): 마킹을 찍는 순간 이 행을 카메라 폰·보조 기기의 '찍을 대상'으로 → 폰에서 먼저 찍고,
+       사진이 넘어오는 동안 결함 내용을 고른다. 받은 사진은 바로 행에 저장(편집창이 열리면 편집창이 이어받음). */
+    var photoEl = null;
+    function rowNow() { return S.defects.find(function (x) { return x.id === id; }) || src; }
+    function photoLine() {
+      var has = !!rowNow().newPhotoId, camOn = DM.cam && DM.cam.available() && DM.cam.state().on && DM.cam.state().phones.length;
+      var file = h('input', { type: 'file', accept: 'image/*', capture: 'environment', style: { display: 'none' }, onchange: function (e) {
+        var f = e.target.files && e.target.files[0]; e.target.value = '';
+        if (f) ui.guard(function () { ui.toast('사진을 저장하는 중…'); return S.attachPhoto(id, f, 'new').then(paintPhoto); })();
+      } });
+      return h('div', { class: 'ph-live qk-photo' + (has ? ' on' : '') },
+        h('span', { class: 'sub' }, has ? '📷 No.' + src.no + ' 현재 사진 받음 ✓'
+          : camOn ? '📷 카메라 폰에 No.' + src.no + ' 표시 중 — 먼저 찍고, 사진이 오는 동안 아래 내용을 고르세요'
+          : '📷 사진 없음'),
+        file, h('button', { type: 'button', class: 'btn small', onclick: function () {
+          (has ? ui.confirm('이미 현재 사진이 있습니다. 새로 찍은 사진으로 바꿀까요?', '바꾸기') : Promise.resolve(true)).then(function (ok) { if (ok) file.click(); });
+        } }, has ? '다시 찍기' : '이 기기로 촬영'));
+    }
+    function paintPhoto() { if (photoEl && photoEl.parentNode) { var n = photoLine(); photoEl.replaceWith(n); photoEl = n; } }
+    var quickTarget = !remote && {
+      id: id,
+      label: function () { return 'No.' + rowNow().no + ' 현재 사진'; },
+      alive: function () { return !!(cur && document.body.contains(cur.box)); },
+      has: function (key) { return !!rowNow()[key]; },
+      attach: function (files, confirmed, slot) {
+        return S.attachPhoto(id, files[files.length - 1], slot === 'old' ? 'old' : 'new', { remote: true }).then(function () { paintPhoto(); });
+      },
+    };
     var fromList = {}, addList = []; // 현장 전용 항목: 구분·기본 결함을 목록에서 골랐는지 / [이 현장 목록에 추가] 한 글자
     function ci() { return remote ? remote.customItems : (S.project && S.project.settings.customItems); }
     function val(k) { return k in v ? v[k] : src[k]; }
@@ -422,6 +450,7 @@
       cur = null;
       var preview = DM.refreshType(Object.assign({}, src, v));
       var body = h('div', { class: 'qk' }, h('div', { class: 'sub qk-sum' }, 'No.' + src.no + ' · ' + [val('location'), val('member'), preview.typeShape].filter(function (x) { return x && x !== '-'; }).join(' · ')));
+      if (quickTarget) { photoEl = photoLine(); body.insertBefore(photoEl, body.firstChild.nextSibling); }
       function go(next) { hist.push(i); cur.close(); show(next); }
       if (st.multi) {
         // 여러 개: 버튼 불 켜기 → 위 미리보기 → [다음]. 처음 들어오면 새 행 기본값(수직)은 꺼 둔다
@@ -507,6 +536,7 @@
       ].filter(Boolean);
       // [닫기]·뒤로가기·바깥 누름 = 입력 그만두기 → 방금 찍은 마킹을 지울지 묻는다
       cur = ui.sheet('새 결함 입력 ' + (i + 1) + '/' + list.length + ' · ' + st.label, body, foot, function () { askDrop(id, remote); }, { side: true });
+      if (quickTarget && DM.bt && DM.bt.available()) DM.bt.setTarget(quickTarget); // 폰 화면에 이 번호
     }
     show(0);
   }

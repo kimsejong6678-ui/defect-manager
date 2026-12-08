@@ -2,7 +2,8 @@
    - 도면 자체(PDF 를 그림으로 바꾼 것)는 선·글자로 되돌릴 수 없으므로 '마킹만' 담는다. 원본 DWG 에 삽입(INSERT)·외부참조(XREF)로 겹쳐 쓴다.
    - 좌표 맞추기
        · 기준점 2개를 지정한 층: 도면 위 두 점(예: 통심 교차점)과 그 점의 캐드 좌표로 축척·회전·위치를 계산 → 원본 DWG 와 같은 좌표.
-       · 지정 안 한 층: 도곽 왼쪽 아래 = (0,0), 도곽 긴 변 = 420 (A3 용지 mm). 캐드에서 ALIGN(정렬) 명령으로 두 점을 맞추면 된다.
+       · 지정 안 한 층: 도곽(안쪽 굵은 테두리, plan.js detectFrame) 왼쪽 아래 = (0,0), 크기 = 실제 용지 mm(PDF 쪽 크기, 그림 파일은 긴 변 = A3 420mm).
+         캐드에서 ALIGN(정렬) 명령으로 두 점을 맞추면 된다. (18.32.0 전: 도곽 긴 변 = 420)
      어느 쪽이든 도곽 사각형을 DM_FRAME 층에 함께 넣어 맞추기 쉽게 한다.
    - 형식: DXF R12(AC1009) 글자 파일. 한글은 \U+XXXX 로 넣고, 글꼴은 맑은 고딕(malgun.ttf) 글자 스타일 DM_KOR.
    - 층(레이어): 결함 범례별(DEF_CRACK 등, PC 위치도와 같은 이름) · DEF_COVER(덮개) · DEF_VIEW(전경) · DM_FRAME(도곽)
@@ -18,15 +19,16 @@
   function csub(a, b) { return { x: a.x - b.x, y: a.y - b.y }; }
   function cadd(a, b) { return { x: a.x + b.x, y: a.y + b.y }; }
   // 도면 그림(W×H px, frame 비율)의 변환기. cad = { p1:{x,y}(0~1), c1:{x,y}(캐드), p2, c2 } 또는 null
-  function transform(W, H, frame, cad) {
+  // mmPx: 그림 1px = 실제 용지 몇 mm (PDF 에서 불러온 도면은 PDF 쪽 크기로 계산, 아니면 그림 긴 변 = A3 420mm 로 봄)
+  function transform(W, H, frame, cad, mmPx) {
     var raw = function (px, py) { return { x: px, y: -py }; }; // 그림은 y 가 아래로, 캐드는 위로
     var a, b;
     if (cad && cad.p1 && cad.p2 && cad.c1 && cad.c2) {
       var z1 = raw(cad.p1.x * W, cad.p1.y * H), z2 = raw(cad.p2.x * W, cad.p2.y * H);
       a = cdiv(csub(cad.c2, cad.c1), csub(z2, z1)); b = csub(cad.c1, cmul(a, z1));
     } else {
-      var f = frame || { x: 0, y: 0, w: 1, h: 1 }, L = Math.max(f.w * W, f.h * H);
-      a = { x: A3 / L, y: 0 }; b = csub({ x: 0, y: 0 }, cmul(a, raw(f.x * W, (f.y + f.h) * H)));
+      var f = frame || { x: 0, y: 0, w: 1, h: 1 };
+      a = { x: mmPx || A3 / Math.max(W, H), y: 0 }; b = csub({ x: 0, y: 0 }, cmul(a, raw(f.x * W, (f.y + f.h) * H)));
     }
     var s = Math.hypot(a.x, a.y), rot = Math.atan2(a.y, a.x) * 180 / Math.PI;
     return { pt: function (px, py) { return cadd(cmul(a, raw(px, py)), b); }, len: function (l) { return l * s; }, rot: rot, scale: s, calibrated: !!(cad && cad.p2) };
@@ -56,10 +58,17 @@
       layer: function (name, color) { layers[name] = layers[name] || color; },
       line: function (L, c, p, q) { ent('LINE', L, c); g(10, n(p.x)); g(20, n(p.y)); g(30, 0); g(11, n(q.x)); g(21, n(q.y)); g(31, 0); },
       circle: function (L, c, p, r) { ent('CIRCLE', L, c); g(10, n(p.x)); g(20, n(p.y)); g(30, 0); g(40, n(r)); },
-      disk: function (L, c, p, r) { // 속이 찬 원(반지름 r) = 폭 r, 중심선 반지름 r/2 인 닫힌 폴리선(도넛)
+      disk: function (L, c, p, r) { // 속이 찬 원(반지름 r)
+        // ① 도넛: 폭 r, 중심선 반지름 r/2 인 닫힌 폴리선. 폭은 꼭짓점마다도 적는다(머리의 기본 폭만 읽는 캐드는 빈 원으로 보임 — 18.32.0)
         ent('POLYLINE', L, c); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, 1); g(40, n(r)); g(41, n(r));
-        [[-r / 2, 0], [r / 2, 0]].forEach(function (o) { g(0, 'VERTEX'); g(8, L); g(10, n(p.x + o[0])); g(20, n(p.y + o[1])); g(30, 0); g(42, 1); });
+        [[-r / 2, 0], [r / 2, 0]].forEach(function (o) { g(0, 'VERTEX'); g(8, L); if (c) g(62, c); g(10, n(p.x + o[0])); g(20, n(p.y + o[1])); g(30, 0); g(40, n(r)); g(41, n(r)); g(42, 1); });
         g(0, 'SEQEND'); g(8, L);
+        // ② 같은 크기의 채운 다각형(SOLID 삼각형 24개) — 폴리선 폭을 아예 무시하는 프로그램에서도 속이 차 보이게
+        var N = 24;
+        for (var i = 0; i < N; i++) {
+          var a0 = i / N * Math.PI * 2, a1 = (i + 1) / N * Math.PI * 2, q0 = { x: p.x + r * Math.cos(a0), y: p.y + r * Math.sin(a0) }, q1 = { x: p.x + r * Math.cos(a1), y: p.y + r * Math.sin(a1) };
+          ent('SOLID', L, c); g(10, n(p.x)); g(20, n(p.y)); g(30, 0); g(11, n(q0.x)); g(21, n(q0.y)); g(31, 0); g(12, n(q1.x)); g(22, n(q1.y)); g(32, 0); g(13, n(q1.x)); g(23, n(q1.y)); g(33, 0);
+        }
       },
       solid: function (L, c, a, b, d) { ent('SOLID', L, c); g(10, n(a.x)); g(20, n(a.y)); g(30, 0); g(11, n(b.x)); g(21, n(b.y)); g(31, 0); g(12, n(d.x)); g(22, n(d.y)); g(32, 0); g(13, n(d.x)); g(23, n(d.y)); g(33, 0); },
       text: function (L, c, p, hgt, s, rot, align) { // align: 'mc'(가운데) 또는 'ml'(왼쪽 가운데)
@@ -69,7 +78,7 @@
       done: function () {
         var head = [];
         function hg(code, val) { head.push(String(code), String(val)); }
-        hg(0, 'SECTION'); hg(2, 'HEADER'); hg(9, '$ACADVER'); hg(1, 'AC1009'); hg(9, '$DWGCODEPAGE'); hg(3, 'ANSI_949'); hg(0, 'ENDSEC');
+        hg(0, 'SECTION'); hg(2, 'HEADER'); hg(9, '$ACADVER'); hg(1, 'AC1009'); hg(9, '$DWGCODEPAGE'); hg(3, 'ANSI_949'); hg(9, '$FILLMODE'); hg(70, 1); hg(0, 'ENDSEC');
         hg(0, 'SECTION'); hg(2, 'TABLES');
         hg(0, 'TABLE'); hg(2, 'LTYPE'); hg(70, 1); hg(0, 'LTYPE'); hg(2, 'CONTINUOUS'); hg(70, 0); hg(3, 'Solid line'); hg(72, 65); hg(73, 0); hg(40, 0); hg(0, 'ENDTAB');
         var names = Object.keys(layers);
@@ -91,7 +100,7 @@
   function floorDxf(floor, rec, csv, cad) {
     var p = S.project, plan = (p.plans || {})[floor] || {}, PC = DM.planCore;
     var W = rec.w, H = rec.h, fr = rec.frame || null, D = PC.markD({ W: W, H: H, frame: fr });
-    var T = transform(W, H, fr, cad), w = Writer(), LBR = PC.LB_RAD, DOT = PC.DOT_RAD;
+    var T = transform(W, H, fr, cad, mmPerPx(rec)), w = Writer(), LBR = PC.LB_RAD, DOT = PC.DOT_RAD;
     drawFrame(w, T, fr, W, H);
     // 덮개
     (plan.covers || []).forEach(function (cv) {
@@ -132,6 +141,11 @@
     return { text: w.done(), calibrated: T.calibrated };
   }
 
+  // 그림 1px = 용지 몇 mm: PDF 에서 불러온 도면은 pdf.js 변환(vt: px/pt)으로 실제 쪽 크기, 아니면 null(그림 긴 변 = A3)
+  function mmPerPx(rec) {
+    var vt = rec.source && rec.source.vt, s = vt ? Math.hypot(vt[0], vt[1]) : 0;
+    return s > 0 ? 25.4 / 72 / s : null;
+  }
   // 도곽 사각형 (캐드에서 ALIGN 으로 맞출 때 기준)
   function drawFrame(w, T, fr, W, H) {
     var f = fr || { x: 0, y: 0, w: 1, h: 1 }, c4 = [[f.x, f.y], [f.x + f.w, f.y], [f.x + f.w, f.y + f.h], [f.x, f.y + f.h]].map(function (q) { return T.pt(q[0] * W, q[1] * H); });
@@ -142,7 +156,7 @@
   function equipFloorDxf(floor, rec, csv, cad) {
     var W = rec.w, H = rec.h, fr = rec.frame || null, ED = DM.equipDraw;
     var u = ED.EQ_UNIT * DM.planCore.frameLong({ W: W, H: H, frame: fr });
-    var T = transform(W, H, fr, cad), w = Writer(), L = 'EQ_MARK';
+    var T = transform(W, H, fr, cad, mmPerPx(rec)), w = Writer(), L = 'EQ_MARK';
     drawFrame(w, T, fr, W, H);
     S.equips.filter(function (e) { return e.floor === floor && typeof e.x === 'number' && typeof e.y === 'number'; }).forEach(function (e) {
       var g = ED.geom(e), col = aciOf(g.color), px = e.x * W, py = e.y * H;
@@ -180,7 +194,11 @@
         if (!id) return [null, null];
         return Promise.all([DM.db.get('images', id), eq && pl.equip && pl.base && cad ? DM.db.get('images', pl.base) : null]);
       }).then(function (r) {
-        var rec = r[0], baseRec = r[1];
+        var rec = r[0];
+        if (!rec || !rec.w) return;
+        return DM.planCore.frameOf(rec.id, rec).then(function (fr) { return [Object.assign({}, rec, { frame: fr }), r[1]]; });
+      }).then(function (r) {
+        var rec = r && r[0], baseRec = r && r[1];
         if (!rec || !rec.w) return;
         if (eq && pl.equip && cad && !(baseRec && baseRec.w === rec.w && baseRec.h === rec.h)) cad = null; // 다른 도면 → 기준점 안 씀
         var out = eq ? equipFloorDxf(f, rec, csv, cad) : floorDxf(f, rec, csv, cad);
@@ -195,8 +213,9 @@
         '',
         '1. 캐드에서 원본 도면(DWG)을 열고, 이 DXF 를 INSERT(삽입) 또는 XREF(외부참조)로 넣으세요.',
         '2. 기준점을 지정한 층(' + (cal.join(', ') || '없음') + '): 원본 도면과 같은 좌표라 삽입점 0,0 / 축척 1 이면 그대로 겹칩니다.',
-        '3. 기준점이 없는 층(' + (uncal.join(', ') || '없음') + '): 도곽 왼쪽 아래 = 0,0, 도곽 긴 변 = 420 입니다.',
-        '   ALIGN(정렬) 명령으로 DM_FRAME 층의 도곽 모서리 두 점을 원본 도곽 모서리에 맞추고 "축척 맞춤 = 예" 를 고르세요.',
+        '3. 기준점이 없는 층(' + (uncal.join(', ') || '없음') + '): 도곽(안쪽 굵은 테두리) 왼쪽 아래 = 0,0, 크기 = 실제 용지 mm(PDF 쪽 크기 기준) 입니다.',
+        '   ALIGN(정렬) 명령으로 DM_FRAME 층의 도곽 모서리 두 점을 원본 도면의 안쪽 굵은 도곽 모서리에 맞추고 "축척 맞춤 = 예" 를 고르세요.',
+        '   (점이 빈 원으로 보이면 캐드에서 FILL 을 켜고(FILLMODE 1) REGEN 하세요.)',
         eq ? '4. 층(레이어): EQ_MARK 장비 마킹(화살표·지시선·박스·글자), DM_FRAME 도곽(맞춘 뒤 지워도 됨). 기준점은 결함위치도에서 지정한 것을 씁니다(장비 도면이 따로면 그림 크기가 같을 때만).'
           : '4. 층(레이어): DEF_CRACK 등 결함 범례별, DEF_COVER 덮개, DEF_VIEW 전경, DM_FRAME 도곽(맞춘 뒤 지워도 됨).',
         '5. 한글 글자는 맑은 고딕(malgun.ttf) 스타일 DM_KOR 입니다.',
