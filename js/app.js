@@ -87,11 +87,11 @@
         h('select', { class: 'inp', value: String(S.settings.uiScale || 1), onchange: ui.guard(function (e) {
           return S.saveSettings({ uiScale: Number(e.target.value) }).then(function () { applyLayout(); renderActive(); ui.toast('적용했습니다.'); });
         }) }, SCALES.map(function (o) { return h('option', { value: String(o.v) }, o.label); }))),
-      h('label', { class: 'fld' }, h('span', null, '입력창 · 도구 버튼 위치 (넓은 화면)'),
+      h('label', { class: 'fld' }, h('span', null, '도구 막대 · 입력창 위치 (넓은 화면)'),
         h('select', { class: 'inp', value: S.settings.hand === 'left' ? 'left' : 'right', onchange: ui.guard(function (e) {
           return S.saveSettings({ hand: e.target.value }).then(function () { ui.toast('적용했습니다.'); });
-        }) }, [h('option', { value: 'right' }, '입력창 오른쪽 · 도구 왼쪽 (기본)'), h('option', { value: 'left' }, '입력창 왼쪽 · 도구 오른쪽 (왼손잡이 모드)')])),
-      h('p', { class: 'sub' }, '위치도에서 마킹을 찍거나 누르면 나오는 결함·장비·전경 입력창을 화면 옆에 세로로 띄우고, 위치도 위쪽 도구 버튼은 반대쪽 세로 막대로 옮깁니다. 폭이 좁은 화면(폰 세로)에서는 예전처럼 입력창은 아래에서, 도구는 위쪽 한 줄입니다.')));
+        }) }, [h('option', { value: 'right' }, '오른쪽 (기본)'), h('option', { value: 'left' }, '왼쪽 (왼손잡이 모드)')])),
+      h('p', { class: 'sub' }, '위치도의 도구 버튼을 도면 옆 세로 막대로 두고, 마킹을 찍거나 누르면 나오는 결함·장비·전경 입력창은 그 막대 위로 겹쳐 띄웁니다(화면 폭의 30%). 폭이 좁은 화면(폰 세로)에서는 입력창은 아래에서, 도구는 위쪽 한 줄입니다.')));
 
     if (DM.bt && DM.bt.available()) {
       var tb = DM.bt.tabletState(), pb = DM.bt.phoneState();
@@ -192,7 +192,7 @@
     // 좁은 화면·큰 글자에서는 '결함/위치도'처럼 앞 두 글자 뒤에서만 줄바꿈 (글자가 서로 붙지 않게)
     DM.tabs.forEach(function (t) {
       var L = t.label, lab = L.length > 3 ? [L.slice(0, 2), h('wbr'), L.slice(2)] : [L];
-      nav.appendChild(h.apply(null, ['button', { class: 'nav-btn' + (t.id === active ? ' on' : ''), 'aria-label': L, onclick: function () { go(t.id); } }].concat(lab)));
+      nav.appendChild(h.apply(null, ['button', { class: 'nav-btn' + (t.id === active ? ' on' : ''), 'aria-label': L, onclick: function () { if (ui.sideOpen()) { ui.lockedTap(); return; } go(t.id); } }].concat(lab))); // 입력창이 떠 있으면 탭 이동 막음
     });
     var pr = document.getElementById('hdrProject');
     pr.textContent = S.project ? S.project.name : '프로젝트 없음';

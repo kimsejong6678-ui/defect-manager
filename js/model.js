@@ -1,7 +1,7 @@
 /* 데이터 모델: PC v12 결함표(17컬럼)와 1:1 대응. 순수 로직만 있고 DOM/DB 의존 없음. */
 (function (DM) {
   'use strict';
-  DM.VERSION = '18.26.2';
+  DM.VERSION = '18.26.4';
   DM.uid = function (p) { return (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
 
   // PC app.py COLUMNS / COL_WIDTHS 와 동일한 순서·이름
@@ -260,6 +260,28 @@
   };
   DM.normNums = function (s) {
     return String(s || '').replace(/\s*[~\-]\s*/g, '~').split(/[,\s/·]+/).filter(Boolean).join(', ');
+  };
+  /* 층 이름 → 높이 값 (위치도 층 ▲▼ 이동용, 2026-12-08 사용자: ▲ = 윗층, 같은 층의 상부가 하부보다 위).
+     지하 N층·BN → -N, 지상 N층·N층·NF → N, 상부 +0.25 / 하부 -0.25, 피트·PIT → -99, 옥탑 N·PH N → 1000+N,
+     지붕·옥상·RF → 2000. 못 읽으면 NaN */
+  DM.floorLevel = function (name) {
+    const s = String(name || '').replace(/\s+/g, ''), up = /상부/.test(s) ? 0.25 : /하부/.test(s) ? -0.25 : 0;
+    let m;
+    if (/피트|PIT/i.test(s)) return -99 + up;
+    if (/지붕|옥상|^RF|R\.?F$/i.test(s)) return 2000 + up;
+    if ((m = s.match(/(?:옥탑|PH)(\d*)/i))) return 1000 + (+m[1] || 1) + up;
+    if ((m = s.match(/(?:지하|B)(\d+)/i))) return -(+m[1]) + up;
+    if ((m = s.match(/(\d+)(?:층|F)/i)) || (m = s.match(/^(?:지상)?(\d+)/))) return +m[1] + up;
+    return NaN;
+  };
+  // 층 목록을 아래 → 위 순서로. 이름을 못 읽는 층은 목록에서 바로 앞 층 바로 위에 둔다(원래 순서 유지)
+  DM.floorsBottomUp = function (floors) {
+    let last = -1e6, k = 0;
+    return floors.map(function (f, i) {
+      const L = DM.floorLevel(f);
+      if (isNaN(L)) { k++; return { f: f, lv: last + k * 1e-3, i: i }; }
+      last = L; k = 0; return { f: f, lv: L, i: i };
+    }).sort(function (a, b) { return a.lv - b.lv || a.i - b.i; }).map(function (x) { return x.f; });
   };
   // 장비 번호: 층 목록 순서 → 같은 층 안에서는 seq 순서로 1..N
   // perFloor 거짓(기본) = 건물 전체 연속, 참 = 층마다 1번부터 다시 (프로젝트 설정 equipPerFloor)

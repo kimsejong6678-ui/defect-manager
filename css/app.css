@@ -214,7 +214,6 @@ body.compact .plan-hint.on{white-space:normal;display:-webkit-box;-webkit-line-c
 body.compact .plan-view{min-height:200px}
 body.compact .zbtn{width:44px;height:44px;font-size:24px}
 body.compact .zoom-ctl{right:8px;bottom:8px;gap:5px}
-body.compact .wide-only{display:none}
 body.compact .nav-btn{min-height:48px}
 body.compact .sheet{max-height:94%}
 body.compact .sheet-body{padding:10px 12px}
@@ -317,19 +316,61 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .qk-opt{min-height:56px;font-size:1.05em;font-weight:600;white-space:normal;line-height:1.25}
 .qk-opt.on{border-color:#f59e0b;box-shadow:0 0 0 2px #f59e0b inset}
 /* 새 결함 입력: 넓은 화면에서는 오른쪽(왼손잡이: 왼쪽) 세로 패널 */
-/* 넓은 화면 위치도: 도구 버튼 세로 막대(기본 왼쪽, 왼손잡이 모드 오른쪽) + 도면 */
-.plan-split{flex:1 1 auto;min-height:0;display:flex;gap:8px}
-.plan-split.left{flex-direction:row-reverse}
-.plan-split > .toolbar.vbar{flex:0 0 156px;flex-direction:column;flex-wrap:nowrap;align-items:stretch;overflow-y:auto;overflow-x:hidden;gap:5px;scrollbar-width:thin;padding:1px}
+/* 위치도 도구 막대 부품 (plan.js toolBar) */
+.tb-floor{display:flex;gap:4px;align-items:center}
+.tb-floor .inp{min-width:70px}
+.tb-step{min-width:40px;padding:0 6px}
+.tb-sp{display:none}
+.tb-more{position:relative}
+.tb-badge{display:inline-block;min-width:18px;margin-left:5px;padding:0 5px;border-radius:9px;background:#f59e0b;color:#fff;font-size:12px;line-height:18px;font-weight:700}
+.more-list{display:flex;flex-direction:column;gap:8px}
+.more-item{min-height:52px;justify-content:flex-start;text-align:left;white-space:normal}
+/* 도면 위 겹침 안내: 왼쪽 위에 작게. 평소 안내는 흐린 알약, 켜진 모드는 노란 띠 */
+.plan-ov{position:absolute;left:8px;top:8px;right:64px;z-index:5;display:flex;flex-direction:column;align-items:flex-start;gap:5px;pointer-events:none}
+.plan-ov > *{pointer-events:auto;max-width:100%;box-sizing:border-box}
+.plan-ov .plan-hint{background:rgba(255,255,255,.82);border-radius:8px;padding:3px 8px;font-size:12px;color:#334155;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plan-ov .plan-hint:not(.on):not(.legend-hint){pointer-events:none}
+.plan-ov .plan-hint.legend-hint{white-space:normal;max-width:560px;font-size:12px;background:rgba(255,248,230,.95)}
+.plan-ov .plan-hint.on{white-space:normal;font-size:13px}
+.plan-hint.on{background:#fff4d6;border:1px solid #f59e0b;border-radius:8px;padding:5px 8px;color:#7a4a00}
+.band-off{margin-right:8px;background:#f59e0b;border-color:#f59e0b;color:#fff;font-weight:700}
+/* 좁은 화면(폰 세로) 위치도: 도구 줄은 도면 아래(엄지 자리), 오른쪽 끝에 [+ 마킹 추가] */
+.main > .toolbar.planbar{order:9}
+.main > .toolbar.planbar .jump{order:1}
+.main > .toolbar.planbar .tb-floor{order:2}
+.main > .toolbar.planbar .tb-more{order:3}
+.main > .toolbar.planbar .tb-view,.main > .toolbar.planbar .tb-equip{order:4}
+.main > .toolbar.planbar .tb-cover{order:5}
+.main > .toolbar.planbar .tb-undo{order:6}
+.main > .toolbar.planbar .tb-add{order:7;position:sticky;right:0;z-index:1;box-shadow:-8px 0 8px var(--bg,#f1f5f9)}
+body.compact .main > .toolbar.planbar.more-r,body.compact .main > .toolbar.planbar.more-l{-webkit-mask-image:none;mask-image:none}
+/* 넓은 화면 위치도: 도면 + 세로 도구 막대(기본 오른쪽, 왼손잡이 모드 왼쪽). 입력창은 같은 쪽에 막대 위로 겹쳐 뜬다 */
+.plan-split{flex:1 1 auto;min-height:0;display:flex;gap:8px;flex-direction:row-reverse}
+.plan-split.left{flex-direction:row}
+.plan-split > .toolbar.vbar{flex:0 0 92px;flex-direction:column;flex-wrap:nowrap;align-items:stretch;overflow-y:auto;overflow-x:hidden;gap:6px;scrollbar-width:none;padding:1px}
+.plan-split > .toolbar.vbar::-webkit-scrollbar{display:none}
 .plan-split > .toolbar.vbar > *{flex:0 0 auto}
-.plan-split > .toolbar.vbar .btn{width:100%;white-space:normal;line-height:1.2;min-height:42px;padding:4px 8px;font-size:14px}
-.plan-split > .toolbar.vbar .inp{width:100%;min-width:0;min-height:42px}
+.plan-split > .toolbar.vbar .btn{width:100%;white-space:normal;line-height:1.2;min-height:52px;padding:4px 4px;font-size:14px;justify-content:center;text-align:center}
+.plan-split > .toolbar.vbar .jump{order:1;min-height:44px}
+.plan-split > .toolbar.vbar .tb-more{order:2;min-height:44px}
+.plan-split > .toolbar.vbar .tb-floor{order:3;flex-direction:column;gap:3px}
+.plan-split > .toolbar.vbar .tb-floor .btn{min-height:38px}
+.plan-split > .toolbar.vbar .tb-floor .inp{width:100%;min-width:0;min-height:40px;padding:0 4px;text-align:center;font-weight:700}
+.plan-split > .toolbar.vbar .tb-sp{display:block;order:4;flex:1 1 8px}
+.plan-split > .toolbar.vbar .tb-equip{order:5}
+.plan-split > .toolbar.vbar .tb-view{order:5}
+.plan-split > .toolbar.vbar .tb-cover{order:6}
+.plan-split > .toolbar.vbar .tb-undo{order:7}
+.plan-split > .toolbar.vbar .tb-add{order:8;min-height:96px;font-size:16px;font-weight:700}
 .plan-col{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px}
 .plan-col > .plan-view{flex:1 1 auto}
 .plan-split.left .zoom-ctl{right:auto;left:10px}
 .sheet-back.side{justify-content:flex-end;align-items:stretch;background:rgba(10,16,22,.18)}
+/* 입력창(옆 패널)은 바깥을 막지 않는다: 도면을 보며 이동·확대 가능 (더보기 같은 메뉴는 .modal 로 막음) */
+.sheet-back.side:not(.modal){background:transparent;pointer-events:none}
+.sheet-back.side:not(.modal) > .sheet{pointer-events:auto}
 .sheet-back.side.left{justify-content:flex-start}
-.sheet-back.side .sheet{width:min(400px,46vw);max-width:none;max-height:none;height:100%;border-radius:14px 0 0 14px;box-shadow:-6px 0 18px rgba(0,0,0,.25);padding-top:var(--safe-t,0px)}
+.sheet-back.side .sheet{width:clamp(300px,30vw,46vw);max-width:none;max-height:none;height:100%;border-radius:14px 0 0 14px;box-shadow:-6px 0 18px rgba(0,0,0,.25);padding-top:var(--safe-t,0px)}
 .sheet-back.side.left .sheet{border-radius:0 14px 14px 0;box-shadow:6px 0 18px rgba(0,0,0,.25)}
 .sheet-back.side .qk-grid{grid-template-columns:1fr 1fr}
 .sheet-back.side .sheet-body .grid{grid-template-columns:1fr}

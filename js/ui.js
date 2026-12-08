@@ -62,9 +62,20 @@
     var z = parseFloat(document.documentElement.style.zoom) || 1;
     return window.innerWidth / z >= 640;
   };
+  // 옆 입력창(바깥을 막지 않는 것)이 떠 있는지. 떠 있는 동안 위치도는 이동·확대만 받는다
+  ui.sideOpen = function () { return !!document.querySelector('.sheet-back.side:not(.modal)'); };
+  var lockToast = 0;
+  ui.lockedTap = function () {
+    if (Date.now() - lockToast < 2500) return;
+    lockToast = Date.now();
+    ui.toast('입력창을 저장하거나 닫은 뒤 누르세요. 도면 이동·확대는 그대로 됩니다.', 2500);
+  };
+  // opts.modal: 옆 패널이어도 바깥(도면)을 막고, 바깥을 누르면 닫는다 (더보기 같은 메뉴)
   ui.sheet = function (title, body, footer, onCancel, opts) {
     var side = opts && opts.side && ui.sideSheet(), left = side && DM.store && DM.store.settings && DM.store.settings.hand === 'left';
-    var back = h('div', { class: 'sheet-back' + (side ? ' side' + (left ? ' left' : '') : '') }), box = h('div', { class: 'sheet', role: 'dialog', 'aria-label': title }), closed = false, unlayer;
+    // 바깥을 열어 두는 건 위치도 탭에서만 (결함표 등에서는 뒤의 행을 눌러 창이 겹치지 않게 막는다)
+    var open = side && !opts.modal && DM.activeTab && /^(plan|eplan)$/.test(DM.activeTab());
+    var back = h('div', { class: 'sheet-back' + (side ? ' side' + (left ? ' left' : '') + (open ? '' : ' modal') : '') }), box = h('div', { class: 'sheet', role: 'dialog', 'aria-label': title }), closed = false, unlayer;
     function close() { if (closed) return; closed = true; unlayer(); back.remove(); }
     function cancel() { if (closed) return; close(); if (onCancel) onCancel(); }
     unlayer = ui.pushLayer(cancel);
@@ -84,6 +95,8 @@
     });
     back.addEventListener('click', function (e) { if (e.target === back) cancel(); });
     document.body.appendChild(back);
+    // 옆 패널이 방금 누른 마킹을 가리면 위치도가 도면을 옆으로 민다 (plan.js 가 ui.onSideSheet 를 채움)
+    if (side && ui.onSideSheet) requestAnimationFrame(function () { if (!closed) ui.onSideSheet(box, left); });
     return { close: close, cancel: cancel, box: box };
   };
   ui.confirm = function (msg, okLabel, danger) {

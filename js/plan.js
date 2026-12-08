@@ -269,6 +269,45 @@
     el.appendChild(h('div', { class: 'plan-split' + (left ? ' left' : '') }, bar, col));
   }
   function render(el) { renderBody(el); splitLayout(el); }
+
+  /* ---- 도구 막대 부품 (장비위치도도 같이 씀) ----
+     o: { jump, floor, main: [자주 쓰는 버튼, 마지막이 마킹 추가], more: [더보기 항목], moreBadge }
+     DOM 순서는 좁은 화면(위쪽 한 줄) 기준, 세로 막대에서는 CSS order 로 위: 이동·더보기·층 / 아래: 자주 쓰는 버튼 */
+  function toolBar(o) {
+    var items = (o.more || []).filter(Boolean);
+    var moreB = items.length ? h('button', { class: 'btn tb-more', 'aria-label': '더보기', onclick: function () { openMore(items); } },
+      '⋯ 더보기', o.moreBadge ? h('span', { class: 'tb-badge' }, String(o.moreBadge)) : null) : null;
+    return h('div', { class: 'toolbar planbar' }, o.jump, o.floor, (o.main || []).filter(Boolean), moreB, h('div', { class: 'tb-sp' }));
+  }
+  function moreBtn(label, fn, danger) { return { label: label, fn: fn, danger: danger }; }
+  function openMore(items) {
+    var s = ui.sheet('더보기', h('div', { class: 'more-list' }, items.map(function (it) {
+      if (!it.fn) return it;
+      return h('button', { class: 'btn more-item' + (it.danger ? ' danger-text' : ''), onclick: ui.guard(function () { s.close(); return it.fn(); }) }, it.label);
+    })), null, null, { side: true, modal: true });
+  }
+  function modeBtn(cls, label, on, fn) {
+    return h('button', { class: 'btn ' + cls + (on ? ' primary on' : ''), 'aria-pressed': on ? 'true' : 'false', onclick: fn }, label);
+  }
+  // 층: ▲ 윗층 / 고르기 / ▼ 아래층 (층 이름으로 높이 판단: 지하 < 지상, 같은 층은 하부 < 상부, DM.floorsBottomUp)
+  function floorCtl(floor, pick) {
+    var fl = S.project.floors, up = DM.floorsBottomUp(fl), i = up.indexOf(floor);
+    function step(d) { var j = i + d; if (i >= 0 && j >= 0 && j < up.length) return pick(up[j]); }
+    return h('div', { class: 'tb-floor' },
+      h('button', { class: 'btn tb-step', 'aria-label': '윗층', title: i >= 0 && i < up.length - 1 ? up[i + 1] : '', disabled: i < 0 || i >= up.length - 1, onclick: ui.guard(function () { return step(1); }) }, '▲'),
+      h('select', { class: 'inp', 'aria-label': '층 선택', value: floor, onchange: ui.guard(function (e) { return pick(e.target.value); }) },
+        fl.map(function (f) { return h('option', { value: f }, f); })),
+      h('button', { class: 'btn tb-step', 'aria-label': '아래층', title: i > 0 ? up[i - 1] : '', disabled: i <= 0, onclick: ui.guard(function () { return step(-1); }) }, '▼'));
+  }
+  // 도면 위 겹침 안내(.plan-ov): 뷰어는 다시 그려도 재사용되므로 옛 것을 바꿔 끼운다
+  function setOverlay(v, nodes) {
+    var old = v.el.querySelector('.plan-ov'); if (old) old.remove();
+    v.el.appendChild(h('div', { class: 'plan-ov' }, nodes));
+  }
+  // 안내 줄. 모드가 켜져 있으면 노란 띠 + [끄기]
+  function modeBand(text, on, off) {
+    return h('div', { class: 'plan-hint' + (on ? ' on' : '') }, on ? h('button', { class: 'btn small band-off', onclick: off }, '■ 끄기') : null, text);
+  }
   function renderBody(el) {
     el.textContent = '';
     if (!S.project) { el.appendChild(h('div', { class: 'empty' }, h('p', null, '열려 있는 프로젝트가 없습니다.'), h('p', { class: 'sub' }, '홈에서 프로젝트를 만들거나 열어 주세요.'))); return; }
@@ -278,23 +317,27 @@
 
     var fr = DM.takeFocus && DM.takeFocus('plan');
     if (fr) pendingFocus = fr;
-    el.appendChild(h('div', { class: 'toolbar' },
-      h('button', { class: 'btn jump', onclick: function () { cancelPlacing(); DM.go('sheet'); } }, '‹ 결함표로 가기'),
-      h('select', { class: 'inp', 'aria-label': '층 선택', value: floor, onchange: ui.guard(function (e) { cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); cancelCalib(true); V = null; return S.setActiveFloor(e.target.value); }) },
-        p.floors.map(function (f) { return h('option', { value: f }, f); })),
-      // 자주 쓰는 버튼을 앞에 (좁은 화면에서는 한 줄로 옆으로 밀어서 봄)
-      imgId ? h('button', { class: 'btn' + (addMode ? ' primary on' : ''), 'aria-pressed': addMode ? 'true' : 'false', onclick: function () { addMode = !addMode; cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); render(el); } }, addMode ? '마킹 추가 켜짐' : '마킹 추가') : null,
-      imgId ? h('button', { class: 'btn' + (viewMode ? ' primary on' : ''), 'aria-pressed': viewMode ? 'true' : 'false', onclick: function () { if (viewMode) cancelView(); else startView(); } }, viewMode ? '전경 표시 켜짐' : '전경 표시') : null,
-      imgId ? h('button', { class: 'btn' + (coverMode ? ' primary on' : ''), 'aria-pressed': coverMode ? 'true' : 'false', onclick: function () { if (coverMode) cancelCover(); else startCover(); } }, coverMode ? '덮개 표시 켜짐' : '덮개 표시') : null,
-      imgId ? markColorSel() : null,
-      imgId && unplaced.length ? h('button', { class: 'btn', onclick: function () { openUnplaced(unplaced); } }, '위치 미지정 ' + unplaced.length + '건') : null,
-      imgId ? h('button', { class: 'btn' + (pathMode ? ' primary on' : ''), 'aria-pressed': pathMode ? 'true' : 'false', onclick: function () { if (pathMode) cancelPath(); else startPath(); } }, pathMode ? '경로 재정렬 (취소)' : '경로 재정렬') : null,
-      imgId ? h('button', { class: 'btn ghost', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '실행 취소') : null,
-      h('button', { class: 'btn', onclick: function () { cancelPlacing(); cancelPath(true); DM.openFloorManager(); } }, '층 관리'),
-      h('button', { class: 'btn' + (imgId ? '' : ' primary'), onclick: function () { pickPlanFile('base'); } }, imgId ? '도면 바꾸기' : '이 층 도면 불러오기'),
-      imgId ? h('button', { class: 'btn', onclick: function () { cancelPlacing(); cancelPath(true); DM.openPlanExport('defect'); } }, '위치도 내보내기') : null,
-      imgId ? h('button', { class: 'btn ghost wide-only', onclick: function () { if (V) { fit(V); apply(V); } } }, '전체 보기') : null,
-      imgId ? h('button', { class: 'btn ghost danger-text', onclick: ui.guard(removePlan) }, '도면 삭제') : null));
+    function stopAll() { addMode = false; cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); cancelCalib(true); }
+    // 자주 쓰는 것만 막대에, 나머지는 [더보기]. 넓은 화면에서는 세로 막대(아래쪽 = 엄지 자리에 자주 쓰는 버튼)
+    var more = [
+      imgId && unplaced.length ? moreBtn('위치 미지정 ' + unplaced.length + '건 배치', function () { openUnplaced(unplaced); }) : null,
+      imgId ? moreBtn(pathMode ? '경로 재정렬 취소' : '경로 재정렬 (번호 다시 매기기)', function () { if (pathMode) cancelPath(); else startPath(); }) : null,
+      imgId ? h('label', { class: 'fld' }, h('span', null, '새 마킹 색'), markColorSel()) : null,
+      imgId ? moreBtn('위치도 내보내기 (PDF · JPG · DXF)', function () { stopAll(); DM.openPlanExport('defect'); }) : null,
+      moreBtn(imgId ? '도면 바꾸기' : '이 층 도면 불러오기', function () { pickPlanFile('base'); }),
+      moreBtn('층 관리', function () { stopAll(); DM.openFloorManager(); }),
+      imgId ? moreBtn('도면 삭제', removePlan, true) : null];
+    el.appendChild(toolBar({
+      jump: h('button', { class: 'btn jump', onclick: function () { cancelPlacing(); DM.go('sheet'); } }, '‹ 결함표'),
+      floor: floorCtl(floor, function (f) { stopAll(); V = null; return S.setActiveFloor(f); }),
+      more: more, moreBadge: imgId ? unplaced.length : 0,
+      main: imgId ? [
+        modeBtn('tb-view', '전경', viewMode, function () { if (viewMode) cancelView(); else startView(); }),
+        modeBtn('tb-cover', '덮개', coverMode, function () { if (coverMode) cancelCover(); else startCover(); }),
+        h('button', { class: 'btn tb-undo', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '↶ 취소'),
+        modeBtn('tb-add', addMode ? '마킹 추가 켜짐' : '+ 마킹 추가', addMode, function () { var on = !addMode; stopAll(); addMode = on; render(el); })]
+        : [h('button', { class: 'btn primary tb-add', onclick: function () { pickPlanFile('base'); } }, '도면 불러오기')],
+    }));
 
     if (!imgId) {
       if (pendingFocus) { pendingFocus = null; ui.toast(floor + ' 도면이 없어 위치를 보여 줄 수 없습니다. 먼저 도면을 불러와 주세요.', 4000); }
@@ -313,10 +356,11 @@
       : placing ? '도면에서 ' + placing.label + ' 위치를 누르세요. (뒤로가기: 취소)'
       : addMode ? '빈 곳을 누르면 새 결함이 추가됩니다. 마커를 끌면 위치가 바뀝니다.'
         : '마커를 누르면 편집, 끌면 이동합니다. 두 손가락으로 확대하세요.';
-    el.appendChild(h('div', { class: 'plan-hint' + (placing || addMode || pathMode || coverMode || viewMode || calibMode ? ' on' : '') }, hint));
+    // 안내 줄은 도면 위에 겹쳐 띄운다 (도면 높이를 먹지 않게)
+    var ov = [modeBand(hint, placing || addMode || pathMode || coverMode || viewMode || calibMode, function () { stopAll(); render(el); })];
     // 범례가 하나도 없으면(범례 인식 전에 불러온 도면·범례 없는 도면) 다시 불러오는 방법을 알린다
     if (!(p.settings.planLegend || []).length && !p.settings.legendHintOff && !placing && !addMode && !pathMode && !coverMode && !viewMode && !calibMode) {
-      el.appendChild(h('div', { class: 'plan-hint legend-hint' },
+      ov.push(h('div', { class: 'plan-hint legend-hint' },
         '도면 범례가 없어 마킹 색을 결함 유형 기본색으로 씁니다. 범례가 있는 PDF라면 [도면 바꾸기]로 다시 불러오면 범례 색을 읽습니다(마킹 위치는 그대로). ',
         h('button', { class: 'btn small', onclick: function () { DM.plan.openLegend(); } }, '범례 직접 추가'),
         h('button', { class: 'btn small ghost', onclick: ui.guard(function () { p.settings.legendHintOff = true; return S.saveProject().then(function () { render(el); }); }) }, '그만 보기')));
@@ -324,6 +368,7 @@
 
     var key = p.id + '|' + floor + '|' + imgId;
     if (!V || V.key !== key) V = makeViewer(key, imgId);
+    setOverlay(V, ov);
     el.appendChild(V.el);
     drawMarkers(V, rows); drawCovers(V); DM.views.draw(V); drawCalib(V);
     if (V.ready && !V.fitted) fit(V);
@@ -382,6 +427,8 @@
     if (/^(data|blob):/.test(imgId)) v.img.src = imgId; // 보조 기기: 원본에서 받은 도면 그림
     else DM.photos.url(imgId, false).then(function (u) { if (u) v.img.src = u; });
     hooks.bind(v);
+    // 마지막으로 누른 자리 (옆 입력 패널이 그 자리를 가리면 도면을 밀어 보이게 할 때 씀)
+    v.el.addEventListener('pointerdown', function (e) { lastTap = { v: v, x: cX(e), y: cY(e), t: Date.now() }; }, true);
     // 화면 크기가 바뀌면(폴드 펴기/접기, 회전, 배치 변경): 전체 보기 상태였으면 다시 맞추고, 아니면 보던 곳을 가운데에 유지
     if (window.ResizeObserver) {
       v.size = null;
@@ -399,6 +446,20 @@
     }
     return v;
   }
+  /* 옆 입력 패널이 방금 누른 마킹 자리를 덮으면, 그 자리가 보이는 쪽 도면 한가운데로 오게 도면을 민다 */
+  var lastTap = null;
+  ui.onSideSheet = function (box, left) {
+    var t = lastTap;
+    if (!t || Date.now() - t.t > 4000 || !t.v.el.isConnected || !t.v.ready) return;
+    var vr = rectOf(t.v.el), br = rectOf(box), M = 48, target;
+    if (!left && t.x > br.left - M) target = (vr.left + Math.min(br.left, vr.left + vr.width)) / 2;
+    else if (left && t.x < br.left + br.width + M) target = (Math.max(br.left + br.width, vr.left) + vr.left + vr.width) / 2;
+    if (target == null) return;
+    t.v.tx += target - t.x; t.x = target;
+    t.v.stage.style.transition = 'transform .18s ease-out';
+    apply(t.v);
+    setTimeout(function () { t.v.stage.style.transition = ''; }, 220);
+  };
   function fit(v) {
     var r = rectOf(v.el);
     if (!v.W || !r.width || !r.height) return;
@@ -627,10 +688,12 @@
     var el = v.el;
     el.addEventListener('pointerdown', function (e) {
       if (!v.ready) return;
-      if (e.target.closest && e.target.closest('.zoom-ctl')) return; // 확대 버튼은 도면 조작에서 제외
+      if (e.target.closest && e.target.closest('.zoom-ctl, .plan-ov')) return; // 확대 버튼·안내 띠는 도면 조작에서 제외
       try { el.setPointerCapture(e.pointerId); } catch (_) { /* 이미 끝난 포인터 등: 캡처 없이 진행 */ }
       v.ptrs[e.pointerId] = { x: cX(e), y: cY(e) };
       var ids = Object.keys(v.ptrs);
+      // 옆 입력창이 떠 있으면 도면은 이동·확대만 (마킹 추가·옮기기·편집은 창을 닫은 뒤)
+      if (ids.length === 1 && ui.sideOpen()) { v.gesture = { type: 'one', sx: cX(e), sy: cY(e), lx: cX(e), ly: cY(e), moved: false, lock: true, tx0: v.tx, ty0: v.ty }; return; }
       if (ids.length === 1 && pathMode) { // 경로 재정렬: 선 긋기 시작 (마커 위에서 시작해도 선)
         var r0 = rectOf(el);
         v.gesture = { type: 'path', pts: [toRatio(v, cX(e), cY(e))], scr: [{ x: cX(e) - r0.left, y: cY(e) - r0.top }], len: 0 };
@@ -747,6 +810,7 @@
         return;
       }
       if (g.moved) return;
+      if (g.lock) { ui.lockedTap(); return; }
       if (calibMode) { if (!calibMode.busy && q.x >= 0 && q.x <= 1 && q.y >= 0 && q.y <= 1) calibTap(q); return; }
       if (coverMode) { // 덮개 표시: 첫 모서리가 없을 때 그린 덮개를 누르면 지우기, 아니면 모서리 찍기
         if (!coverMode.first && g.cv) { openCover(g.cv.getAttribute('data-id')); return; }
@@ -991,7 +1055,7 @@
   DM.plan = { importPlan: importPlan, loadPdfJs: loadPdfJs, openLegend: openLegend, startCalib: startCalib }; // 테스트·후속 단계용
   // 장비조사 위치도(equipplan.js)가 같은 뷰어·확대·도면 불러오기·경로 계산을 쓴다
   DM.planCore = {
-    splitLayout: splitLayout,
+    splitLayout: splitLayout, setOverlay: setOverlay, toolBar: toolBar, moreBtn: moreBtn, modeBtn: modeBtn, floorCtl: floorCtl, modeBand: modeBand,
     makeViewer: makeViewer, fit: fit, apply: apply, zoomAt: zoomAt, toRatio: toRatio, unitPx: unitPx,
     pickPlanFile: pickPlanFile, pathOrder: pathOrder, drawPath: drawPath, clearPath: clearPath,
     TAP_SLOP: TAP_SLOP, TAP_SLOP_TOUCH: TAP_SLOP_TOUCH, HIT_PX: HIT_PX,
