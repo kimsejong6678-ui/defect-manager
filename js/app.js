@@ -101,7 +101,7 @@
         var all = S.project.settings.customItems || {}, keys = Object.keys(all).filter(function (k) { return (all[k] || []).length; });
         ciCard.textContent = '';
         ciCard.appendChild(h('h3', null, '현장 전용 항목 — ' + S.project.name));
-        ciCard.appendChild(h('p', { class: 'sub' }, '결함 입력의 직접 입력 칸에서 [이 현장 목록에 추가]를 체크하면 다음부터 그 화면 끝(직접 입력 앞)에 ★ 버튼으로 나옵니다. 이 현장에서만 쓰이고, 백업과 보조 기기에도 같이 갑니다.'));
+        ciCard.appendChild(h('p', { class: 'sub' }, '결함 입력의 직접 입력 칸에서 [이 현장 목록에 추가]를 체크하면 다음부터 그 화면 끝(직접 입력 앞)에 ★ 버튼으로 나옵니다. 이 현장에서만 쓰이고, 백업에도 같이 갑니다.'));
         if (!keys.length) { ciCard.appendChild(h('p', { class: 'sub' }, '아직 없습니다.')); return; }
         keys.forEach(function (k) {
           var a = all[k].slice();
@@ -120,18 +120,6 @@
       ciPaint(); box.appendChild(ciCard);
     }
 
-    if (DM.bt && DM.bt.available()) {
-      var tb = DM.bt.tabletState(), pb = DM.bt.phoneState();
-      box.appendChild(h('section', { class: 'card' }, h('h3', null, '블루투스 동시 작업 (원본 기기 ↔ 보조 기기)'),
-        h('p', { class: 'sub' }, '원본 기기: 프로젝트를 열고 받기를 켠 기기(데이터가 저장되는 곳). 보조 기기: 원본에 연결해 위치도·목록에서 마킹을 골라 사진을 찍고 내용을 입력하거나, 위치도에 마킹을 추가하는 기기. 폰·태블릿 어느 쪽이든 됩니다. 처음 한 번만 안드로이드 설정 → 연결 → 블루투스에서 두 기기를 페어링하세요. 켜 둔 역할은 앱을 다시 켜도 이어집니다.'),
-        h('p', null, h('b', null, '원본 기기: '), tb.on ? '받기 켜짐' + (tb.peers.length ? ' · 연결된 보조 기기: ' + tb.peers.join(', ') : ' · 보조 기기 기다리는 중') : '꺼져 있음'),
-        h('p', null, h('b', null, '보조 기기: '), pb.on ? (pb.connected ? pb.name + ' 연결됨' : '원본 기다리는 중') + (pb.queued ? ' · 보낼 사진 ' + pb.queued + '장' : '') : '꺼져 있음'),
-        h('div', { class: 'toolbar' },
-          h('button', { class: 'btn' + (tb.on ? '' : ' primary'), onclick: ui.guard(function () {
-            return Promise.resolve(tb.on ? DM.bt.stopTablet() : DM.bt.startTablet()).then(function () { renderActive(); });
-          }) }, tb.on ? '원본 기기 끄기 (받기 끄기)' : '원본 기기로 쓰기 (받기)'),
-          h('button', { class: 'btn' + (pb.on ? '' : ' primary'), onclick: function () { DM.bt.openPhoneMode(); } }, pb.on ? '보조 기기 화면 열기' : '보조 기기로 쓰기 (촬영·입력)'))));
-    }
     if (DM.cam && DM.cam.available()) {
       var cs = DM.cam.state();
       box.appendChild(h('section', { class: 'card' }, h('h3', null, '카메라 폰 연결 (폰: 결함조사 카메라 앱)'),
@@ -287,7 +275,6 @@
       active = DM.tabs.some(function (x) { return x.id === t; }) ? t : 'home';
       if (!S.project && ['sheet', 'plan', 'esheet', 'eplan'].indexOf(active) >= 0) active = 'home';
       renderNav(); renderActive();
-      if (DM.bt) DM.bt.autoStart(); // 켜 두었던 블루투스 연동(태블릿 받기 / 폰 촬영 모드) 다시 켜기
       if (DM.cam) DM.cam.autoStart(); // 켜 두었던 카메라 폰 연결 다시 켜기
     }).catch(function (e) {
       document.getElementById('main').appendChild(h('div', { class: 'banner-err' }, '저장소를 열 수 없습니다: ' + DM.describeError(e)));

@@ -12,9 +12,8 @@
     defect: { title: '결함위치도', rows: function (f) { return S.defects.filter(function (d) { return d.floor === f; }); },
       plan: function (f) { var p = (S.project.plans || {})[f] || {}; return p.base || null; },
       src: function (f) { var p = (S.project.plans || {})[f] || {}; return p.baseSrc || null; },
-      draw: function (ctx, W, H, fr, rows, floor) { // 덮개(빗금 사각형) → 전경 화살표 → 결함 마킹
+      draw: function (ctx, W, H, fr, rows, floor) { // 덮개(빗금 사각형) → 결함 마킹. 전경 화살표는 넣지 않는다(18.33.0, 보고서 작성용이라 엑셀 ZIP 으로만)
         DM.planCore.drawCoversOn(ctx, W, H, fr, DM.planCore.coversOf(floor));
-        if (DM.views) DM.views.drawOn(ctx, W, H, DM.planCore.markD({ W: W, H: H, frame: fr }), floor);
         DM.planCore.drawMarksOn(ctx, W, H, fr, rows);
       } },
     equip: { title: '장비조사위치도', rows: function (f) { return S.equips.filter(function (e) { return e.floor === f; }); },
@@ -364,7 +363,7 @@
       h('div', { class: 'exp-group' }, h('b', null, '형식'),
         radio('fmt', 'pdf', function () { return fmt; }, function (v) { fmt = v; }, 'PDF (선명)', '층마다 한 쪽. 도면은 원본 PDF 그대로, 마킹은 도형으로 — 확대해도 깨끗합니다. 인쇄·보고서용'),
         radio('fmt', 'jpg', function () { return fmt; }, function (v) { fmt = v; }, '이미지 (JPG)', '층마다 그림 파일 하나. 여러 층이면 ZIP 으로 묶습니다'),
-        radio('fmt', 'dxf', function () { return fmt; }, function (v) { fmt = v; }, 'DXF (캐드, 마킹만)', kind === 'equip' ? '화살표·지시선·박스·장비 번호(R3 등)를 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함' : '번호 원·점·지시선·덮개·전경을 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함')),
+        radio('fmt', 'dxf', function () { return fmt; }, function (v) { fmt = v; }, 'DXF (캐드, 마킹만)', kind === 'equip' ? '화살표·지시선·박스·장비 번호(R3 등)를 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함' : '번호 원·점·지시선·덮개를 캐드 선과 글자로(전경 표시는 빠짐). 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함')),
       calibBox(),
       status);
     // DXF 기준점: 층마다 도면 위 두 점 ↔ 캐드 좌표. 없으면 도곽 기준(캐드에서 ALIGN)

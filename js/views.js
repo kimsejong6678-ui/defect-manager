@@ -1,5 +1,7 @@
 /* 전경 사진 위치 (18.26.0): 결함위치도 위에 '어디에서 어느 쪽을 보고 찍었는지' 화살표로 남기고, 그 화살표에 사진을 붙인다.
-   - 저장: project.plans[층].views = [{ id, x, y (도면 대비 0~1), a (방향, 도. 0 = 오른쪽, 90 = 아래), photoId, memo }]
+   - 저장: project.plans[층].views = [{ id, x, y (도면 대비 0~1), a (방향, 도. 0 = 오른쪽, 90 = 아래), photoIds: [사진 id…], memo }]
+     (18.33.0: 사진 여러 장 누적. 그 전 데이터는 photoId 한 장 → photos(w) 로 읽고, 고칠 때 photoIds 로 바꿔 저장)
+   - 위치도 내보내기(PDF·JPG·DXF)에는 넣지 않는다(18.33.0, 보고서 작성용). 엑셀 ZIP '전경' 폴더로만 나간다.
    - 번호: 결함 번호와 따로. 층 순서(project.floors) → 그 층에서 찍은 순서로 전경-1, 전경-2 … (건물 전체 연속)
    - 크기: 결함 번호 원 지름(D) 기준이라 도면과 함께 커지고 작아진다.
    - 색: 도면 범례에 '전경' 이 들어간 항목이 있으면 그 색, 없으면 남색. */
@@ -24,10 +26,12 @@
   }
   function all(p) {
     p = p || S.project; var out = [], nos = numbers(p);
-    (p.floors || []).forEach(function (f) { ((p.plans && p.plans[f] && p.plans[f].views) || []).forEach(function (w) { out.push(Object.assign({ floor: f, no: nos[w.id] }, w)); }); });
+    (p.floors || []).forEach(function (f) { ((p.plans && p.plans[f] && p.plans[f].views) || []).forEach(function (w) { out.push(Object.assign({ floor: f, no: nos[w.id] }, w, { photoIds: photos(w) })); }); });
     return out;
   }
   function label(no) { return '전경-' + no; }
+  // 그 전경의 사진 id 목록 (예전 한 장짜리 photoId 도 읽는다)
+  function photos(w) { return (w && w.photoIds) ? w.photoIds.slice() : (w && w.photoId ? [w.photoId] : []); }
   function find(id) { var a = all().find(function (w) { return w.id === id; }); return a || null; }
 
   /* ---------- 화면 ---------- */
@@ -46,11 +50,11 @@
   // 번호 글자: 화살표 반대쪽 (사진 찍은 사람이 선 쪽)
   function labelPos(a) { var r = a * Math.PI / 180; return { x: -Math.cos(r) * 0.75, y: -Math.sin(r) * 0.75 }; }
   function makeEl(w, no, c) {
-    var lp = labelPos(w.a);
-    var el = h('div', { class: 'vw' + (w.photoId ? ' has' : ''), 'data-id': w.id, title: label(no) + (w.photoId ? ' (사진 있음)' : ' (사진 없음)'),
+    var lp = labelPos(w.a), n = photos(w).length;
+    var el = h('div', { class: 'vw' + (n ? ' has' : ''), 'data-id': w.id, title: label(no) + (n ? ' (사진 ' + n + '장)' : ' (사진 없음)'),
       style: { left: (w.x * 100) + '%', top: (w.y * 100) + '%', color: c } });
     el.appendChild(arrowSvg(w.a, c));
-    el.appendChild(h('div', { class: 'vw-lb', style: { left: 'calc(var(--D) * ' + lp.x + ')', top: 'calc(var(--D) * ' + lp.y + ')' } }, '전' + no + (w.photoId ? '' : '?')));
+    el.appendChild(h('div', { class: 'vw-lb', style: { left: 'calc(var(--D) * ' + lp.x + ')', top: 'calc(var(--D) * ' + lp.y + ')' } }, '전' + no + (n ? '' : '?')));
     return el;
   }
   // 도면 위에 그리기 (결함 마커 아래, 덮개 위)
@@ -63,7 +67,7 @@
     var mk = v.marks.querySelector('.mk');
     v.marks.insertBefore(layer, mk || null);
   }
-  // 위치도 내보내기(그림): 화면과 같은 모양
+  // 그림으로 그리기 (지금은 위치도 내보내기에 쓰지 않음 — 18.33.0 부터 전경은 내보내기에서 뺌)
   function drawOn(ctx, W, H, D, floor) {
     var ws = list(floor), nos = numbers(), c = color();
     ws.forEach(function (w) {
@@ -88,13 +92,19 @@
   function r4(n) { return Math.round(n * 10000) / 10000; }
   function newId() { return 'vw' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   function add(floor, x, y, a) {
-    var w = { id: newId(), x: r4(x), y: r4(y), a: Math.round(a), photoId: null, memo: '' };
+    var w = { id: newId(), x: r4(x), y: r4(y), a: Math.round(a), photoIds: [], memo: '' };
     return S.setViews(floor, list(floor).concat([w])).then(function () { return w; });
   }
   function update(floor, id, patch) {
-    return S.setViews(floor, list(floor).map(function (w) { return w.id === id ? Object.assign({}, w, patch) : w; }));
+    return S.setViews(floor, list(floor).map(function (w) {
+      if (w.id !== id) return w;
+      var o = Object.assign({}, w, patch);
+      if ('photoIds' in patch) delete o.photoId; // 예전 한 장짜리 칸은 지운다
+      return o;
+    }));
   }
   function remove(floor, id) { return S.setViews(floor, list(floor).filter(function (w) { return w.id !== id; })); }
+  var photoChain = Promise.resolve();
   function savePhoto(file) {
     return DM.photos.prepare(file, S.project.id, 'photo').then(function (rec) {
       return S._write(function () { return DM.db.put('images', rec); }).then(function () { return rec.id; });
@@ -104,17 +114,40 @@
   // 전경 편집창: 사진(촬영·갤러리·카메라 폰), 방향 돌리기, 메모, 삭제
   function open(id, isNew) {
     var w0 = find(id); if (!w0) return;
-    var floor = w0.floor, w = { a: w0.a, photoId: w0.photoId, memo: w0.memo || '' }, body = h('div', { class: 'form' }), sh;
+    var floor = w0.floor, w = { a: w0.a, memo: w0.memo || '' }, body = h('div', { class: 'form' }), sh;
     var cam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'hidden', onchange: pick }),
-      gal = h('input', { type: 'file', accept: 'image/*', class: 'hidden', onchange: pick });
+      gal = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: pick });
     function pick(e) {
-      var f = e.target.files && e.target.files[0]; e.target.value = '';
-      if (!f) return;
+      var fs = Array.prototype.slice.call(e.target.files || []); e.target.value = '';
+      if (!fs.length) return;
       ui.toast('사진을 압축해 저장하는 중…');
-      ui.guard(function () { return setPhoto(f); })();
+      ui.guard(function () { return addPhotos(fs); })();
     }
-    function setPhoto(f) { return savePhoto(f).then(function (pid) { w.photoId = pid; build(); ui.toast(label(w0.no) + ' 사진을 붙였습니다. [저장]을 눌러야 반영됩니다.'); }); }
-    function ask() { return w.photoId ? ui.confirm(label(w0.no) + ' 사진을 교체할까요?', '교체') : Promise.resolve(true); }
+    function cur() { return photos(find(id)); }
+    // 사진은 누적: 붙이는 즉시 저장한다 (창을 [저장] 없이 닫아도 사진은 남게). 방향·메모만 [저장]으로.
+    function addPhotos(files) {
+      var ids = [];
+      return files.reduce(function (p, f) { return p.then(function () { return savePhoto(f).then(function (pid) { ids.push(pid); }); }); }, Promise.resolve())
+        .then(function () {
+          // 카메라 폰·갤러리에서 동시에 와도 목록을 덮어쓰지 않게 차례로
+          var job = photoChain.then(function () {
+            if (!find(id)) throw new Error('전경 표시가 지워졌습니다.');
+            return update(floor, id, { photoIds: cur().concat(ids) });
+          });
+          photoChain = job.catch(function () {});
+          return job;
+        }).then(function () {
+          if (alive()) build();
+          ui.toast(label(w0.no) + ' 사진 ' + ids.length + '장 추가 (모두 ' + cur().length + '장)');
+        });
+    }
+    function dropPhoto(pid) {
+      return ui.confirm(label(w0.no) + ' 사진 한 장을 뺄까요? (실행 취소 가능)', '빼기', true).then(function (ok) {
+        if (!ok) return;
+        return update(floor, id, { photoIds: cur().filter(function (x) { return x !== pid; }) }).then(function () { if (alive()) build(); });
+      });
+    }
+    function alive() { return !!(sh && document.body.contains(sh.box)); }
     function build() {
       body.textContent = '';
       body.appendChild(h('div', { class: 'row-head' },
@@ -126,13 +159,18 @@
         h('span', { class: 'vw-dir-pv', style: { color: color() } }, arrowSvg(w.a, color())),
         h('button', { type: 'button', class: 'btn small', onclick: function () { w.a = (w.a + 45) % 360; build(); } }, '⟳ 45°'),
         h('span', { class: 'sub' }, '위치는 도면에서 화살표를 끌어 옮깁니다.')));
+      var ps = cur();
       body.appendChild(h('div', { class: 'ph-slot' },
-        h('div', { class: 'sub' }, '전경 사진'),
-        w.photoId ? h('div', { class: 'ph-img', onclick: function () { ui.lightbox(w.photoId); } }, ui.thumb(w.photoId, 'thumb lg')) : h('div', { class: 'ph-none' }, '없음'),
+        h('div', { class: 'sub' }, '전경 사진 ' + ps.length + '장 — 찍을 때마다 더해집니다(교체 아님). 엑셀 ZIP 의 \'전경\' 폴더로 나갑니다.'),
+        ps.length ? h('div', { class: 'vw-photos' }, ps.map(function (pid, i) {
+          return h('div', { class: 'vw-ph' },
+            h('div', { class: 'ph-img', onclick: function () { ui.lightbox(pid); } }, ui.thumb(pid, 'thumb lg')),
+            h('div', { class: 'vw-ph-foot' }, h('span', { class: 'sub' }, (i + 1) + '/' + ps.length),
+              h('button', { class: 'btn small danger', onclick: ui.guard(function () { return dropPhoto(pid); }) }, '빼기')));
+        })) : h('div', { class: 'ph-none' }, '없음'),
         h('div', { class: 'ph-slot-acts' },
-          h('button', { class: 'btn small primary', onclick: function () { ask().then(function (ok) { if (ok) cam.click(); }); } }, '촬영'),
-          h('button', { class: 'btn small', onclick: function () { ask().then(function (ok) { if (ok) gal.click(); }); } }, '갤러리'),
-          w.photoId ? h('button', { class: 'btn small danger', onclick: function () { w.photoId = null; build(); } }, '빼기') : null)));
+          h('button', { class: 'btn small primary', onclick: function () { cam.click(); } }, '촬영'),
+          h('button', { class: 'btn small', onclick: function () { gal.click(); } }, '갤러리'))));
       if (DM.cam && DM.cam.available()) {
         var cs = DM.cam.state();
         body.appendChild(h('p', { class: 'sub' }, cs.on && cs.phones.length ? '카메라 폰 화면에 지금 ' + label(w0.no) + ' 표시 중 — 폰에서 찍으면 여기로 들어옵니다.' : '카메라 폰 연결이 켜져 있으면 폰으로 찍어 바로 받을 수 있습니다.'));
@@ -141,25 +179,20 @@
       body.appendChild(cam); body.appendChild(gal);
     }
     build();
-    // 카메라 폰·보조 기기 사진: 이 창이 열려 있는 동안 이 전경으로
+    // 카메라 폰 사진: 이 창이 열려 있는 동안 이 전경에 한 장씩 더한다 (교체 확인 없음)
     var target = {
       id: id, view: true,
       label: function () { return label(w0.no); },
-      alive: function () { return !!(sh && document.body.contains(sh.box)); },
-      has: function () { return !!w.photoId; },
-      attach: function (files, confirmed) {
-        return (confirmed ? Promise.resolve(true) : ask()).then(function (ok) {
-          if (!ok) throw Object.assign(new Error('교체하지 않았습니다.'), { code: 'CANCEL' });
-          return setPhoto(files[files.length - 1]);
-        });
-      },
+      alive: alive,
+      has: function () { return false; },
+      attach: function (files) { return addPhotos(files); },
     };
-    if (DM.bt && DM.bt.available()) DM.bt.setTarget(target);
+    if (DM.photoIn) DM.photoIn.setTarget(target);
     function save() {
       sh.close();
-      var cur = find(id); if (!cur) return Promise.resolve();
+      var c = find(id); if (!c) return Promise.resolve();
       var patch = {};
-      ['a', 'photoId', 'memo'].forEach(function (k) { if ((cur[k] || null) !== (w[k] || null)) patch[k] = w[k]; });
+      ['a', 'memo'].forEach(function (k) { if ((c[k] || null) !== (w[k] || null)) patch[k] = w[k]; });
       if (!Object.keys(patch).length) return Promise.resolve();
       return update(floor, id, patch);
     }
@@ -170,5 +203,5 @@
       h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')], null, { side: true });
   }
 
-  DM.views = { color: color, list: list, all: all, numbers: numbers, label: label, find: find, draw: draw, drawOn: drawOn, add: add, update: update, remove: remove, open: open };
+  DM.views = { color: color, list: list, all: all, photos: photos, numbers: numbers, label: label, find: find, draw: draw, drawOn: drawOn, add: add, update: update, remove: remove, open: open };
 })(window.DM = window.DM || {});

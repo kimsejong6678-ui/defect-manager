@@ -6,7 +6,7 @@
          캐드에서 ALIGN(정렬) 명령으로 두 점을 맞추면 된다. (18.32.0 전: 도곽 긴 변 = 420)
      어느 쪽이든 도곽 사각형을 DM_FRAME 층에 함께 넣어 맞추기 쉽게 한다.
    - 형식: DXF R12(AC1009) 글자 파일. 한글은 \U+XXXX 로 넣고, 글꼴은 맑은 고딕(malgun.ttf) 글자 스타일 DM_KOR.
-   - 층(레이어): 결함 범례별(DEF_CRACK 등, PC 위치도와 같은 이름) · DEF_COVER(덮개) · DEF_VIEW(전경) · DM_FRAME(도곽)
+   - 층(레이어): 결함 범례별(DEF_CRACK 등, PC 위치도와 같은 이름) · DEF_COVER(덮개) · DM_FRAME(도곽). 전경 화살표는 넣지 않는다(18.33.0)
    - 결과: ZIP = 층마다 DXF + 마킹좌표.csv(번호·X·Y·내용) */
 (function (DM) {
   'use strict';
@@ -108,20 +108,6 @@
       for (var k = 0; k < 4; k++) w.line('DEF_COVER', 1, q[k], q[(k + 1) % 4]);
       w.line('DEF_COVER', 1, q[0], q[2]); w.line('DEF_COVER', 1, q[1], q[3]);
     });
-    // 전경 화살표
-    if (DM.views) {
-      var nos = DM.views.numbers(p);
-      (plan.views || []).forEach(function (v) {
-        var px = v.x * W, py = v.y * H, r = v.a * Math.PI / 180, cs = Math.cos(r), sn = Math.sin(r);
-        var at = function (d, s) { return T.pt(px + (cs * d - sn * s) * D, py + (sn * d + cs * s) * D); };
-        w.disk('DEF_VIEW', 5, T.pt(px, py), T.len(0.2 * D));
-        w.line('DEF_VIEW', 5, at(0.2, 0), at(1.35, 0));
-        w.solid('DEF_VIEW', 5, at(1.35, -0.3), at(1.35, 0.3), at(1.77, 0));
-        var lb = T.pt(px - cs * 0.75 * D, py - sn * 0.75 * D), name = DM.views.label(nos[v.id]);
-        w.text('DEF_VIEW', 5, lb, T.len(0.42 * D), name, T.rot, 'mc');
-        var c = T.pt(px, py); csv.push([floor, '전경', name, n(c.x), n(c.y), (v.memo || '')]);
-      });
-    }
     // 결함 마킹: 점 + 지시선 + 번호 원 + 번호
     S.defects.filter(function (d) { return d.floor === floor && typeof d.x === 'number' && typeof d.y === 'number'; }).forEach(function (d) {
       var lg = DM.legendFor(d), hex = DM.markColor(d), col = aciOf(hex), L = lg.layer;
@@ -217,7 +203,7 @@
         '   ALIGN(정렬) 명령으로 DM_FRAME 층의 도곽 모서리 두 점을 원본 도면의 안쪽 굵은 도곽 모서리에 맞추고 "축척 맞춤 = 예" 를 고르세요.',
         '   (점이 빈 원으로 보이면 캐드에서 FILL 을 켜고(FILLMODE 1) REGEN 하세요.)',
         eq ? '4. 층(레이어): EQ_MARK 장비 마킹(화살표·지시선·박스·글자), DM_FRAME 도곽(맞춘 뒤 지워도 됨). 기준점은 결함위치도에서 지정한 것을 씁니다(장비 도면이 따로면 그림 크기가 같을 때만).'
-          : '4. 층(레이어): DEF_CRACK 등 결함 범례별, DEF_COVER 덮개, DEF_VIEW 전경, DM_FRAME 도곽(맞춘 뒤 지워도 됨).',
+          : '4. 층(레이어): DEF_CRACK 등 결함 범례별, DEF_COVER 덮개, DM_FRAME 도곽(맞춘 뒤 지워도 됨). 전경 표시는 들어가지 않습니다.',
         '5. 한글 글자는 맑은 고딕(malgun.ttf) 스타일 DM_KOR 입니다.',
         '6. 마킹좌표.csv: 마킹 점의 X, Y 좌표 목록(엑셀로 열림).',
       ].join('\r\n'));

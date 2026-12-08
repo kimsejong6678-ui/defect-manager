@@ -270,20 +270,7 @@
               ui.confirm(SLOT_NAME[key] + '을 이 행에서 뺄까요? (저장을 눌러야 반영)', '빼기', true).then(function (ok) { if (ok) { d[key] = null; build(); } });
             } }, '삭제') : null));
       }
-      // 블루투스 받기(태블릿): 폰 촬영 모드에서 이 마킹을 고르거나 폰 기본 카메라로 찍으면 이 행으로 들어온다
-      var liveBar = null;
       var after = function (p) { Promise.resolve(p).then(function () { if (document.body.contains(sh.box)) build(); }); };
-      if (DM.bt && DM.bt.available()) {
-        var lv = DM.bt.tabletState();
-        liveBar = h('div', { class: 'ph-live' + (lv.on ? ' on' : '') },
-          h('span', { class: 'sub' }, lv.on
-            ? '원본 기기(받기 켜짐)' + (lv.peers.length ? ' · 보조: ' + lv.peers.join(', ') : ' · 보조 기기 기다리는 중') + ' — 보조 기기에서 No.' + d.no + '을 골라 찍으면 이 행에 들어옵니다.'
-            : '다른 기기(보조)로 찍어 이 기기로 바로 받으려면 블루투스 받기를 켜세요.'),
-          lv.pending ? h('button', { class: 'btn small primary', onclick: ui.guard(function () {
-            return askReplace('newPhotoId').then(function (ok) { if (ok) return DM.bt.attachPending(liveTarget, true); });
-          }) }, '대기 사진 붙이기 (' + lv.pending + '장 중 최신)') : null,
-          lv.on ? null : h('button', { class: 'btn small primary', onclick: function () { after(DM.bt.startTablet()); } }, '블루투스 받기 켜기'));
-      }
       // 카메라 폰(결함조사 카메라 앱): 이 편집창이 열려 있으면 폰 화면에 이 번호가 뜨고, 찍으면 이 행으로
       var camBar = null;
       if (DM.cam && DM.cam.available()) {
@@ -294,7 +281,7 @@
             : '카메라 폰으로 찍어 바로 받으려면 연결을 켜세요.'),
           cs.on ? null : h('button', { class: 'btn small primary', onclick: function () { after(DM.cam.start()); } }, '카메라 폰 연결 켜기'));
       }
-      return h('div', { class: 'photos' }, camBar, liveBar, cam, gal,
+      return h('div', { class: 'photos' }, camBar, cam, gal,
         h('div', { class: 'ph-row' }, slot('oldPhotoId'), slot('newPhotoId')));
     }
     // 촬영 즉시 연동: 이 편집창이 열려 있는 동안 폰에서 찍은 사진은 이 행의 '현재 사진'으로 (있으면 교체 확인)
@@ -325,7 +312,7 @@
         }) }, '원본에 저장')], preset ? function () { askDrop(id, remote); } : null, { side: true });
       return;
     }
-    if (DM.bt && DM.bt.available()) DM.bt.setTarget(liveTarget);
+    if (DM.photoIn) DM.photoIn.setTarget(liveTarget);
     build();
     // 이 편집창에서 실제로 바꾼 칸만 저장한다. 편집창이 열려 있는 동안 다른 곳(보조 기기 사진·위치도 이동 등)에서
     // 바뀐 칸을 편집창을 열 때의 옛 값으로 덮어쓰지 않게.
@@ -536,7 +523,7 @@
       ].filter(Boolean);
       // [닫기]·뒤로가기·바깥 누름 = 입력 그만두기 → 방금 찍은 마킹을 지울지 묻는다
       cur = ui.sheet('새 결함 입력 ' + (i + 1) + '/' + list.length + ' · ' + st.label, body, foot, function () { askDrop(id, remote); }, { side: true });
-      if (quickTarget && DM.bt && DM.bt.available()) DM.bt.setTarget(quickTarget); // 폰 화면에 이 번호
+      if (quickTarget && DM.photoIn) DM.photoIn.setTarget(quickTarget); // 폰 화면에 이 번호
     }
     show(0);
   }

@@ -14,7 +14,7 @@
     ds.forEach(function (d) { if (d.oldPhotoId) ids.push(d.oldPhotoId); if (d.newPhotoId) ids.push(d.newPhotoId); (d.audioIds || []).forEach(function (a) { ids.push(a); }); });
     Object.keys(p.plans || {}).forEach(function (f) {
       var v = p.plans[f] || {}; ['base', 'equip', 'baseSrc', 'equipSrc'].forEach(function (k) { if (v[k]) ids.push(v[k]); });
-      (v.views || []).forEach(function (w) { if (w.photoId) ids.push(w.photoId); });
+      (v.views || []).forEach(function (w) { if (w.photoId) ids.push(w.photoId); (w.photoIds || []).forEach(function (x) { ids.push(x); }); });
     });
     return ids;
   }];
@@ -379,7 +379,7 @@
     if (list && list.length) e.covers = list; else delete e.covers;
     return S.saveProject();
   };
-  // 전경 사진 위치(화살표): project.plans[층].views = [{ id, x, y, a(도), photoId, memo }]. 결함 번호와 따로 (전경-1, 2 …)
+  // 전경 사진 위치(화살표): project.plans[층].views = [{ id, x, y, a(도), photoIds: [], memo }] (18.33.0 전: photoId 한 장). 결함 번호와 따로 (전경-1, 2 …)
   S.setViews = function (floor, list) {
     var p = S.project;
     S.pushSnapshot();

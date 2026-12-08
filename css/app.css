@@ -229,9 +229,13 @@ body.short .nav-btn{min-height:40px}
 body.short .plan-hint{display:none}
 body.short .plan-hint.on{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* 사진 칸별 버튼 · 블루투스 연동 표시(bt-live: 화면 아래 '연결 중' 알약) */
+/* 사진 칸별 버튼 · 연결 표시(bt-live: 화면 아래 '연결 중' 알약 — 지금은 카메라 폰 연결만) */
 .ph-slot-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .ph-slot-acts .btn{flex:1 1 auto;min-height:40px}
+/* 전경 사진 여러 장 (18.33.0) */
+.vw-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.vw-photos .thumb.lg{height:110px}
+.vw-ph-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px}
 .ph-live{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;margin-bottom:10px;border:1px dashed var(--line);border-radius:var(--r)}
 .ph-live .sub{flex:1 1 180px}
 .ph-live.on{border-style:solid;border-color:#10b981}
@@ -239,7 +243,6 @@ body.short .plan-hint.on{display:block;white-space:nowrap;overflow:hidden;text-o
 .bt-live.on{border-color:#10b981}
 .bt-live.on::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:#10b981;margin-right:8px;vertical-align:middle;animation:btpulse 1.4s infinite}
 .bt-live.ready{background:#064e3b;color:#d1fae5}
-.bt-live.cam-live{bottom:calc(112px + var(--safe-b, 0px))} /* 카메라 폰 연결 알약: 블루투스 알약 위 */
 .bt-live.cam-live.on{border-color:#38bdf8}
 .bt-live.cam-live.on::before{background:#38bdf8}
 .bt-live.cam-live.ready{background:#0c4a6e;color:#e0f2fe}

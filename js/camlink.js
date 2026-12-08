@@ -3,7 +3,7 @@
    - 태블릿에서 [카메라 폰 연결 켜기] → 폰 카메라 앱이 찾아서 자동으로 붙는다. 인터넷·핫스팟 필요 없음.
    - 태블릿 → 폰: 결함 목록(층·번호·유형·사진 여부·사진번호)과 '찍을 대상'(태블릿에서 열린 결함 편집창).
      목록은 데이터가 바뀔 때마다 다시 보낸다. 폰에서도 목록에서 대상을 직접 고를 수 있다.
-   - 폰 → 태블릿: 셔터를 누를 때마다 사진(대상 결함 id 포함). 저장 규칙은 블루투스 보조 기기와 같다(DM.bt.receivePhoto):
+   - 폰 → 태블릿: 셔터를 누를 때마다 사진(대상 결함 id 포함). 저장 규칙은 photorecv.js(DM.photoIn.receivePhoto):
      그 행의 편집창이 열려 있으면 편집창으로, 이미 사진이 있으면 폰에 교체 확인을 묻고, 같은 사진(uid)은 한 번만 저장.
    - 저장 결과(번호·사진번호)를 폰에 돌려준다. 번호는 항상 원본(태블릿)이 매기므로 위치도↔결함표 1:1 유지.
    켜 둔 상태는 meta(camListen)에 기억해 앱을 다시 켜면 이어진다. 브라우저 시험은 DM.camMock. */
@@ -41,12 +41,12 @@
         return { id: d.id, no: d.no, floor: d.floor, location: d.location || '', member: d.member || '', typeShape: d.typeShape || '',
           hasNew: !!d.newPhotoId, hasOld: !!d.oldPhotoId, photoNo: d.photoNo || '', placed: typeof d.x === 'number' };
       }).concat(DM.views ? DM.views.all(p).map(function (w) { // 전경(18.26.0): 태블릿에서 전경 창을 열면 폰의 찍을 대상이 된다
-        return { id: w.id, no: DM.views.label(w.no), floor: w.floor, view: true, typeShape: '전경 사진' + (w.memo ? ' · ' + w.memo : ''), hasNew: !!w.photoId, hasOld: false, photoNo: '', placed: true };
+        return { id: w.id, no: DM.views.label(w.no), floor: w.floor, view: true, typeShape: '전경 사진' + (w.memo ? ' · ' + w.memo : ''), hasNew: !!(w.photoIds && w.photoIds.length), nPhotos: (w.photoIds || []).length, hasOld: false, photoNo: '', placed: true };
       }) : []),
     };
   }
   function targetPayload() {
-    var t = DM.bt && DM.bt.curTarget ? DM.bt.curTarget() : null;
+    var t = DM.photoIn ? DM.photoIn.curTarget() : null;
     return { t: 'target', id: t ? t.id : '' };
   }
   function sendList(id) { sendTo(id, listPayload()); sendTo(id, targetPayload()); }
@@ -81,12 +81,11 @@
       var o; try { o = JSON.parse(m.text); } catch (e) { return; }
       if (!o || !o.t) return;
       if (o.t === 'hello' || o.t === 'listReq') sendList(m.endpointId);
-      else if (o.t === 'confirm' || o.t === 'cancel') { if (DM.bt) DM.bt.confirmHeld(o.uid, o.t === 'confirm'); }
+      else if (o.t === 'confirm' || o.t === 'cancel') DM.photoIn.confirmHeld(o.uid, o.t === 'confirm');
     });
     n.addListener('photo', function (p) {
       var hd = p.header || {};
-      if (!DM.bt) return;
-      DM.bt.receivePhoto({
+      DM.photoIn.receivePhoto({
         uid: hd.uid, defectId: hd.defectId || '', slot: hd.slot === 'old' ? 'old' : 'new', replace: !!hd.replace,
         no: hd.no || '', name: hd.name || 'photo.jpg', date: hd.date || Date.now(), data: p.data,
         from: p.name || '카메라 폰', peer: 'cam:' + p.endpointId,
@@ -95,7 +94,7 @@
     n.addListener('photoFail', function (p) { reply(p.endpointId, { t: 'result', uid: p.uid, ok: false, code: 'FAIL', msg: '태블릿이 사진 파일을 읽지 못했습니다. 다시 찍어 주세요.' }); });
   }
 
-  // btlink 의 저장 결과(reply) → 폰. 저장됐으면 그 행의 사진번호도 함께
+  // photorecv 의 저장 결과(reply) → 폰. 저장됐으면 그 행의 사진번호도 함께
   function reply(endpointId, o) {
     var d = o.defectId && S.defects.find(function (x) { return x.id === o.defectId; });
     if (d && o.ok) { o.no = d.no; o.photoNo = d.photoNo || ''; o.floor = d.floor; }
@@ -135,7 +134,7 @@
     var show = st.on || st.starting;
     if (!show) { if (st.chip) { st.chip.remove(); st.chip = null; } return; }
     if (!st.chip) { st.chip = h('button', { class: 'bt-live cam-live', type: 'button', onclick: openMenu }); document.body.appendChild(st.chip); }
-    var names = phoneNames(), t = DM.bt && DM.bt.curTarget ? DM.bt.curTarget() : null, txt;
+    var names = phoneNames(), t = DM.photoIn ? DM.photoIn.curTarget() : null, txt;
     if (msg) txt = msg;
     else txt = '카메라 폰 · ' + (names.length ? names.join(', ') + ' 연결됨' : '폰 기다리는 중') + (t ? ' · 대상 ' + t.label().replace(/\s*현재 사진$/, '') : '');
     st.chip.className = 'bt-live cam-live' + (st.on ? ' on' : '') + (st.on && names.length ? ' ready' : '');
