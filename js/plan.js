@@ -70,8 +70,9 @@
   function libUrl(p) { return new URL('lib/pdfjs/' + p, document.baseURI).href; }
   function loadPdfJs() {
     if (!pdfLibP) {
-      pdfLibP = import(libUrl('pdf.min.mjs')).then(function (lib) {
-        lib.GlobalWorkerOptions.workerSrc = libUrl('pdf.worker.min.mjs');
+      // compat.js: 아이폰 사파리 등에 없는 최신 기능(Map.getOrInsertComputed 등) 채우기 → 워커도 compat 시작점 사용
+      pdfLibP = import(libUrl('compat.js')).then(function () { return import(libUrl('pdf.min.mjs')); }).then(function (lib) {
+        lib.GlobalWorkerOptions.workerSrc = libUrl('pdf.worker.compat.mjs');
         return lib;
       }).catch(function (e) { pdfLibP = null; throw new Error('PDF 모듈을 불러오지 못했습니다: ' + (e.message || e)); });
     }

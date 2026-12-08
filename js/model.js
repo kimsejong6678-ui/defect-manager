@@ -1,7 +1,7 @@
 /* 데이터 모델: PC v12 결함표(17컬럼)와 1:1 대응. 순수 로직만 있고 DOM/DB 의존 없음. */
 (function (DM) {
   'use strict';
-  DM.VERSION = '18.26.4';
+  DM.VERSION = '18.26.5';
   DM.uid = function (p) { return (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
 
   // PC app.py COLUMNS / COL_WIDTHS 와 동일한 순서·이름
