@@ -1,7 +1,7 @@
 /* 결함 녹음 (18.26.0): 결함 편집창에서 음성을 녹음해 그 행에 붙인다. 글자 변환은 하지 않는다.
    - 녹음 파일은 사진과 같은 'images' 저장소에 { id:'aud_…', projectId, kind:'audio', blob, dur, createdAt } 로 저장
      → 백업·복원·프로젝트 삭제가 사진과 똑같이 처리된다. 행에는 d.audioIds = [id…]
-   - 녹음이 붙은 결함은 자동으로 특이결함(d.special = true). 편집창 체크로 직접 켜고 끌 수도 있다.
+   - 녹음이나 메모(d.memo)가 있는 결함은 자동으로 특이결함(DM.isSpecial). 체크박스는 없앰(2026-12-09).
    - 결함 번호는 그대로 (위치도↔결함표 1:1). 특이결함은 표시·거르기·엑셀 ZIP 의 '특이결함' 폴더로 따로 뺀다. */
 (function (DM) {
   'use strict';
@@ -65,10 +65,12 @@
   }
   function get(id) { return DM.db.get('images', id); }
 
-  /* 편집창 블록. d: 편집 중인 행 사본(d.audioIds·d.special 을 바꾼다), rebuild(): 창 다시 그리기, alive(): 창이 열려 있나 */
+  /* 특이결함 = 녹음이나 메모가 있는 결함 (체크박스 없음, 사용자 2026-12-09). d.memo = 현장 메모(비고와 다른 칸, 엑셀 결함표엔 안 나감) */
+  function isSpecial(d) { return DM.isSpecial(d); }
+  /* 편집창 블록. d: 편집 중인 행 사본(d.audioIds·d.memo·d.special 을 바꾼다), rebuild(): 창 다시 그리기, alive(): 창이 열려 있나 */
   function block(d, rebuild, alive) {
     var ids = (d.audioIds || []).slice();
-    var spec = h('input', { type: 'checkbox', checked: !!d.special, onchange: function (e) { d.special = e.target.checked; } });
+    d.special = isSpecial(d);
     var list = h('div', { class: 'au-list' });
     ids.forEach(function (id, i) {
       var row = h('div', { class: 'au-row' }, h('b', null, '녹음 ' + (i + 1)), h('span', { class: 'sub' }, '불러오는 중…'));
@@ -84,13 +86,27 @@
           DM.ui.confirm('녹음 ' + (i + 1) + '을 이 행에서 뺄까요? ([저장]을 눌러야 반영)', '빼기', true).then(function (ok) {
             if (!ok) return;
             d.audioIds = (d.audioIds || []).filter(function (x) { return x !== id; });
+            d.special = isSpecial(d);
             rebuild();
           });
         } }, '삭제'));
       });
     });
     var timer = null, recBtn = h('button', { type: 'button', class: 'btn primary au-rec' }, '● 녹음 시작');
-    var stat = h('span', { class: 'sub' }, supported() ? '녹음하면 특이결함으로 표시됩니다. 글자로 바꾸지는 않습니다.' : '이 기기(브라우저)에서는 녹음을 쓸 수 없습니다.');
+    var stat = h('span', { class: 'sub' }, supported() ? '녹음이나 메모가 있으면 특이결함(★)으로 모입니다.' : '이 기기(브라우저)에서는 녹음을 쓸 수 없습니다. 메모는 쓸 수 있습니다.');
+    // 메모: [📝 메모] 를 누르면 글 칸이 열림 (메모가 있으면 처음부터 열려 있음)
+    var memoOpen = !!String(d.memo || '').trim();
+    var memoBox = h('textarea', { class: 'inp au-memo', rows: 3, placeholder: '현장 메모 (비고와 따로 · 앱 안 기록, 엑셀 ZIP 의 특이결함 목록에 들어감)', oninput: function (e) {
+      var was = d.special; d.memo = e.target.value; d.special = isSpecial(d);
+      if (was !== d.special) markLab.textContent = d.special ? '★ 특이결함' : '';
+    } });
+    memoBox.value = d.memo || '';
+    var memoBtn = h('button', { type: 'button', class: 'btn au-memo-btn' + (memoOpen ? ' on' : ''), onclick: function () {
+      memoOpen = !memoOpen; memoBox.style.display = memoOpen ? '' : 'none'; memoBtn.classList.toggle('on', memoOpen);
+      if (memoOpen) memoBox.focus();
+    } }, '📝 메모');
+    if (!memoOpen) memoBox.style.display = 'none';
+    var markLab = h('b', { class: 'au-spec' }, d.special ? '★ 특이결함' : '');
     if (!supported()) recBtn.disabled = true;
     // 녹음 중 표시. 창 내용이 다시 그려져도(다른 칸 변경) 녹음은 이어지고, 창이 닫히면(alive() 거짓) 녹음을 버린다
     function showRec(a) {
@@ -120,11 +136,11 @@
       }).catch(function (e) { recBtn.disabled = false; recBtn.textContent = '● 녹음 시작'; recBtn.classList.remove('on'); stat.textContent = DM.describeError(e); });
     };
     return h('div', { class: 'fld full au-box' },
-      h('span', null, '녹음 · 특이결함'),
-      h('label', { class: 'chk' }, spec, '특이결함 (결함표 ★ 표시 · 엑셀 ZIP 의 특이결함 폴더로 따로 뺌)'),
+      h('span', null, '녹음 · 메모 (특이결함) ', markLab),
       list,
-      h('div', { class: 'au-ctl' }, recBtn, stat));
+      h('div', { class: 'au-ctl' }, recBtn, memoBtn, stat),
+      memoBox);
   }
 
-  DM.audio = { supported: supported, start: start, stop: stop, cancel: cancel, get: get, ext: ext, fmtDur: fmtDur, block: block };
+  DM.audio = { supported: supported, start: start, stop: stop, cancel: cancel, get: get, ext: ext, fmtDur: fmtDur, block: block, isSpecial: isSpecial };
 })(window.DM = window.DM || {});

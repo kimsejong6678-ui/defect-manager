@@ -174,7 +174,7 @@
         note.textContent = '도면 변환 중… ' + (i + 1) + '/' + sel.length + ' (' + pg.name.trim() + ')';
         return T.render(doc, pg.page, S.settings.planMaxEdge).then(function (c) {
           return Promise.all([T.toBlob(c, 'image/png'), T.thumb(c), T.legend(doc, pg.page, c)]).then(function (b) {
-            entries.push({ name: pg.name.trim().replace(/\s+/g, ' '), rec: { id: DM.uid('img_'), projectId: pid, kind: 'plan', blob: b[0], thumb: b[1], w: c.width, h: c.height, bytes: b[0].size, createdAt: Date.now(), source: { name: file.name, page: pg.page, pages: n, title: pg.title }, legend: b[2] } });
+            entries.push({ name: pg.name.trim().replace(/\s+/g, ' '), rec: { id: DM.uid('img_'), projectId: pid, kind: 'plan', blob: b[0], thumb: b[1], w: c.width, h: c.height, bytes: b[0].size, createdAt: Date.now(), source: { name: file.name, page: pg.page, pages: n, title: pg.title, vt: c.vt }, legend: b[2] } });
             c.width = c.height = 0;
           });
         });
@@ -182,7 +182,9 @@
     });
     return chain.then(function () {
       note.textContent = '저장하는 중…';
-      return S.importFloorPlans(entries).then(function () { return S.mergeLegend([].concat.apply([], entries.map(function (e) { return e.rec.legend || []; }))); });
+      // 원본 PDF 도 한 번 보관 (18.34.0: 선명한 위치도 PDF·열번호 읽기에 씀 — 전에는 한 층씩 불러올 때만 보관했음)
+      var src = { id: DM.uid('img_'), projectId: pid, kind: 'plansrc', blob: new Blob([file], { type: 'application/pdf' }), bytes: file.size, createdAt: Date.now(), name: file.name };
+      return S.importFloorPlans(entries, src).then(function () { return S.mergeLegend([].concat.apply([], entries.map(function (e) { return e.rec.legend || []; }))); });
     }).then(function (nl) {
       stop();
       ui.toast(entries.length + '개 층 도면을 가져왔습니다.' + (nl ? ' 범례 ' + nl + '개 인식.' : '') + ' 층 순서는 [층 관리]에서 바꿀 수 있습니다.', 4500);

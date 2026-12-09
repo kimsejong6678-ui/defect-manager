@@ -13,7 +13,7 @@
   var addMode = false, placing = null; // placing: { id, unlayer } 위치 미지정 결함 배치 중
   var viewMode = null; // 전경 표시: { unlayer } — 누른 곳 = 선 자리, 끈 방향 = 찍는 방향
   function startView() {
-    cancelPlacing(); cancelPath(true); cancelCover(true); addMode = false;
+    cancelPlacing(); cancelPath(true); cancelCover(true); cancelArea(true); addMode = false;
     viewMode = { unlayer: ui.pushLayer(function () { cancelView(); }) };
     rerender();
   }
@@ -25,7 +25,7 @@
   /* DXF 기준점 지정: 도면에서 두 점을 차례로 누르고 그 점의 캐드 좌표(X, Y)를 넣는다 → project.plans[층].cad */
   var calibMode = null; // { pts: [{ p, c }], unlayer }
   function startCalib() {
-    cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); addMode = false;
+    cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); cancelArea(true); addMode = false;
     calibMode = { pts: [], unlayer: ui.pushLayer(function () { cancelCalib(); }) };
     if (DM.activeTab && DM.activeTab() !== 'plan') DM.go('plan'); else rerender();
   }
@@ -321,7 +321,7 @@
 
     var fr = DM.takeFocus && DM.takeFocus('plan');
     if (fr) pendingFocus = fr;
-    function stopAll() { addMode = false; cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); cancelCalib(true); }
+    function stopAll() { addMode = false; cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); cancelCalib(true); cancelArea(true); }
     // 자주 쓰는 것만 막대에, 나머지는 [더보기]. 넓은 화면에서는 세로 막대(아래쪽 = 엄지 자리에 자주 쓰는 버튼)
     var more = [
       imgId && unplaced.length ? moreBtn('위치 미지정 ' + unplaced.length + '건 배치', function () { openUnplaced(unplaced); }) : null,
@@ -330,7 +330,7 @@
       imgId ? moreBtn('위치도 내보내기 (PDF · JPG · DXF)', function () { stopAll(); DM.openPlanExport('defect'); }) : null,
       moreBtn(imgId ? '도면 바꾸기' : '이 층 도면 불러오기', function () { pickPlanFile('base'); }),
       moreBtn('층 관리', function () { stopAll(); DM.openFloorManager(); }),
-      imgId ? moreBtn('도면 삭제', removePlan, true) : null];
+      imgId ? moreBtn('도면 삭제', removePlan, true) : null].concat(DM.extraTools ? DM.extraTools.filter(function (x) { return x.where === 'plan' && (imgId || x.noPlan); }).map(function (x) { return moreBtn(x.label, function () { stopAll(); ui.guard(x.run)(); }); }) : []); // PC 판 전용
     el.appendChild(toolBar({
       jump: h('button', { class: 'btn jump', onclick: function () { cancelPlacing(); DM.go('sheet'); } }, '‹ 결함표'),
       floor: floorCtl(floor, function (f) { stopAll(); V = null; return S.setActiveFloor(f); }),
@@ -339,6 +339,7 @@
         modeBtn('tb-view', '전경', viewMode, function () { if (viewMode) cancelView(); else startView(); }),
         modeBtn('tb-cover', '덮개', coverMode, function () { if (coverMode) cancelCover(); else startCover(); }),
         h('button', { class: 'btn tb-undo', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '↶ 취소'),
+        modeBtn('tb-area', areaMode ? '범위 켜짐' : '범위 마킹', areaMode, function () { if (areaMode) cancelArea(); else startArea(null); }),
         modeBtn('tb-add', addMode ? '마킹 추가 켜짐' : '+ 마킹 추가', addMode, function () { var on = !addMode; stopAll(); addMode = on; render(el); })]
         : [h('button', { class: 'btn primary tb-add', onclick: function () { pickPlanFile('base'); } }, '도면 불러오기')],
     }));
@@ -357,13 +358,15 @@
       : pathMode ?'번호를 매길 순서대로 마킹들을 지나가게 선을 그으세요. 손을 떼면 1번부터 재정렬됩니다. (두 손가락: 확대 / 뒤로가기: 취소)'
       : coverMode ? (coverMode.first ? '덮개의 반대쪽 모서리를 누르세요. 같은 곳을 한 번 더 누르면 작은 정사각형이 됩니다.'
         : '덮개 사각형의 한쪽 모서리를 누르세요. 그린 덮개를 누르면 지울 수 있습니다. (뒤로가기: 끄기)')
+      : areaMode ? (areaMode.id ? areaMode.label + ' 범위를 손가락으로 둘러 그리세요. 그냥 누르면 그 자리 점 마킹으로 바뀝니다. (두 손가락: 확대 / 뒤로가기: 취소)'
+        : '결함 범위를 손가락으로 한 바퀴 둘러 그리세요. 손을 떼면 구름선·빗금 범위 마킹이 생깁니다. (두 손가락: 확대 / 뒤로가기: 끄기)')
       : placing ? '도면에서 ' + placing.label + ' 위치를 누르세요. (뒤로가기: 취소)'
       : addMode ? '빈 곳을 누르면 새 결함이 추가됩니다. 마커를 끌면 위치가 바뀝니다.'
         : '마커를 누르면 편집, 끌면 이동합니다. 두 손가락으로 확대하세요.';
     // 안내 줄은 도면 위에 겹쳐 띄운다 (도면 높이를 먹지 않게)
-    var ov = [modeBand(hint, placing || addMode || pathMode || coverMode || viewMode || calibMode, function () { stopAll(); render(el); })];
+    var ov = [modeBand(hint, placing || addMode || pathMode || coverMode || viewMode || calibMode || areaMode, function () { stopAll(); render(el); })];
     // 범례가 하나도 없으면(범례 인식 전에 불러온 도면·범례 없는 도면) 다시 불러오는 방법을 알린다
-    if (!(p.settings.planLegend || []).length && !p.settings.legendHintOff && !placing && !addMode && !pathMode && !coverMode && !viewMode && !calibMode) {
+    if (!(p.settings.planLegend || []).length && !p.settings.legendHintOff && !placing && !addMode && !pathMode && !coverMode && !viewMode && !calibMode && !areaMode) {
       ov.push(h('div', { class: 'plan-hint legend-hint' },
         '도면 범례가 없어 마킹 색을 결함 유형 기본색으로 씁니다. 범례가 있는 PDF라면 [도면 바꾸기]로 다시 불러오면 범례 색을 읽습니다(마킹 위치는 그대로). ',
         h('button', { class: 'btn small', onclick: function () { DM.plan.openLegend(); } }, '범례 직접 추가'),
@@ -374,7 +377,7 @@
     if (!V || V.key !== key) V = makeViewer(key, imgId);
     setOverlay(V, ov);
     el.appendChild(V.el);
-    drawMarkers(V, rows); drawCovers(V); DM.views.draw(V); drawCalib(V);
+    drawMarkers(V, rows); drawCovers(V); DM.views.draw(V); drawLayers(V); drawCalib(V);
     if (V.ready && !V.fitted) fit(V);
     if (V.ready) { apply(V); applyFocus(V); } // 설정(마킹 크기) 변경 반영 / 결함표에서 온 강조 요청
   }
@@ -399,7 +402,10 @@
   // hooks(장비조사 위치도 등 다른 탭에서 재사용): { draw(v) 마킹 그리기, focus(v) 강조 요청 처리, bind(v) 제스처, onApply(v) 확대 변경 시 }
   function makeViewer(key, imgId, hooks) {
     hooks = hooks || {
-      draw: function (v) { drawMarkers(v, S.defects.filter(function (d) { return d.floor === S.project.activeFloor; })); drawCovers(v); DM.views.draw(v); },
+      draw: function (v) {
+        drawMarkers(v, S.defects.filter(function (d) { return d.floor === S.project.activeFloor; })); drawCovers(v); DM.views.draw(v);
+        drawLayers(v);
+      },
       focus: applyFocus, bind: bindGestures,
     };
     var v = { key: key, z: 1, tx: 0, ty: 0, W: 0, H: 0, ready: false, fitted: false, ptrs: {}, gesture: null, onApply: hooks.onApply };
@@ -616,12 +622,12 @@
     // 번호 원이 점에서 떨어져 있으면 점 가장자리 → 원 가장자리로 가는 지시선을 그린다 (붙어 있으면 숨김)
     var ln = lb.previousSibling && lb.previousSibling.classList && lb.previousSibling.classList.contains('mk-ln') ? lb.previousSibling : null;
     if (!ln) return;
-    var len = Math.hypot(off.x, off.y), gap = len - LB_RAD - DOT_RAD;
-    if (gap < GAP + 0.12) { ln.style.display = 'none'; return; }
-    var ang = Math.atan2(off.y, off.x);
+    // 범위 마킹은 지시선이 범위 가장자리에서 시작한다 (lb._start(각도, 길이) → D 단위 시작 거리)
+    var len = Math.hypot(off.x, off.y), ang = Math.atan2(off.y, off.x), r0 = lb._start ? lb._start(ang, len) : DOT_RAD, gap = len - LB_RAD - r0;
+    if (gap < (lb._start ? 0.05 : GAP + 0.12)) { ln.style.display = 'none'; return; }
     ln.style.display = '';
-    ln.style.left = 'calc(var(--D) * ' + (Math.cos(ang) * DOT_RAD) + ')';
-    ln.style.top = 'calc(var(--D) * ' + (Math.sin(ang) * DOT_RAD) + ')';
+    ln.style.left = 'calc(var(--D) * ' + (Math.cos(ang) * r0) + ')';
+    ln.style.top = 'calc(var(--D) * ' + (Math.sin(ang) * r0) + ')';
     ln.style.width = 'calc(var(--D) * ' + gap + ')';
     ln.style.transform = 'rotate(' + ang + 'rad)';
   }
@@ -691,40 +697,285 @@
   }
   function dist2(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
   function round2o(o) { return { x: Math.round(o.x * 100) / 100, y: Math.round(o.y * 100) / 100 }; }
+  // 그리는 순서: 범위 마킹 먼저(아래), 점 마킹 나중(위) → 점·번호가 빗금에 가리지 않는다 (18.36.3, 사용자 요청: 점 > 범위 > 도면)
+  function areaFirst(rows) {
+    return rows.filter(function (d) { return hasArea(d); }).concat(rows.filter(function (d) { return !hasArea(d); }));
+  }
+  // PC 판 덧그림(열번호 검토선 등, www/pc 가 DM.planLayers 에 넣음). 모바일은 비어 있어 아무것도 안 함
+  function drawLayers(v) { (DM.planLayers || []).forEach(function (f) { try { f(v); } catch (e) { console.warn(e); } }); }
   function drawMarkers(v, rows) {
     v.marks.textContent = '';
-    rows.forEach(function (d) {
+    areaFirst(rows).forEach(function (d) {
       if (!hasXY(d)) return;
-      var c = d._color || DM.markColor(d), lb; // _color: 보조 기기가 받은 목록(원본이 계산한 범례색)
-      v.marks.appendChild(h('div', {
-        class: 'mk', 'data-id': d.id, title: d.no + ' ' + (d.typeShape || ''),
+      var c = d._color || DM.markColor(d), lb, ar = hasArea(d) && v.W && v.D; // _color: 보조 기기가 받은 목록(원본이 계산한 범례색)
+      var mk = h('div', {
+        class: 'mk' + (ar ? ' area' : ''), 'data-id': d.id, title: d.no + ' ' + (d.typeShape || ''),
         style: { left: (d.x * 100) + '%', top: (d.y * 100) + '%', color: c },
-      }, h('div', { class: 'mk-dot', style: { background: c } }),
+      }, ar ? areaSvg(d, v.W, v.H, v.D, c) : null,
+        h('div', { class: 'mk-dot', style: { background: c } }),
         h('div', { class: 'mk-ln', style: { background: c } }),
-        lb = h('div', { class: 'mk-lb', style: { borderColor: c, color: c } }, String(d.no))));
+        lb = h('div', { class: 'mk-lb', style: { borderColor: c, color: c } }, String(d.no)));
+      v.marks.appendChild(mk);
+      if (ar) { var gm = areaGeom(d, v.W, v.H, v.D); lb._start = function (ang, len) { return gm.exit(ang, (len - LB_RAD) * v.D) / v.D; }; }
       placeLabel(lb, labelOff(d));
     });
+  }
+
+  /* ---------- 범위 마킹 (구름선 + 빗금) ----------
+     d.area = [[x, y], …] 도면 대비 0~1 비율 다각형(꼭짓점 3개 이상). d.x·d.y = 범위 안쪽 기준점(무게중심) → 번호·경로 재정렬·
+     결함표 대조·옮기기는 점 마킹과 똑같이 동작한다. 그림: 범위 둘레 구름선(바깥으로 부푼 호) + 안쪽 '/' 빗금, 결함 색.
+     점은 그리지 않고, 지시선은 범위 가장자리 → 번호 원. 크기는 모두 번호 원 지름(D) 기준이라 도면과 함께 커진다. */
+  var CLOUD_ARC = 0.6, CLOUD_BULGE = 0.28, HATCH_GAP = 0.22, AREA_LW = 0.045, HATCH_LW = 0.03;
+  function hasArea(d) { return !!(d && d.area && d.area.length >= 3); }
+  function inPoly(P, x, y) {
+    var ins = false;
+    for (var i = 0, j = P.length - 1; i < P.length; j = i++) {
+      if ((P[i].y > y) !== (P[j].y > y) && x < (P[j].x - P[i].x) * (y - P[i].y) / (P[j].y - P[i].y) + P[i].x) ins = !ins;
+    }
+    return ins;
+  }
+  // 도면 px 다각형 → { poly, cloud: 닫힌 점열, hatch: [[a, b]] 선분, box, exit(각도, 최대 px) = 기준점에서 그 방향 범위 가장자리까지 px }
+  function areaGeom(d, W, H, D) {
+    var P = d.area.map(function (q) { return { x: q[0] * W, y: q[1] * H }; }), n = P.length, i;
+    var box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    P.forEach(function (p) { box.x0 = Math.min(box.x0, p.x); box.y0 = Math.min(box.y0, p.y); box.x1 = Math.max(box.x1, p.x); box.y1 = Math.max(box.y1, p.y); });
+    // 바깥쪽 법선 방향: 첫 변 가운데에서 한쪽으로 조금 나가 본 점이 안이면 반대
+    var sg = 1, a0 = P[0], b0 = P[1], L0 = Math.hypot(b0.x - a0.x, b0.y - a0.y) || 1, e = Math.max(0.5, L0 * 0.01);
+    if (inPoly(P, (a0.x + b0.x) / 2 + (b0.y - a0.y) / L0 * e, (a0.y + b0.y) / 2 - (b0.x - a0.x) / L0 * e)) sg = -1;
+    var cloud = [], arc = CLOUD_ARC * D;
+    for (i = 0; i < n; i++) {
+      var a = P[i], b = P[(i + 1) % n], L = Math.hypot(b.x - a.x, b.y - a.y);
+      if (L < 1e-6) continue;
+      var nx = (b.y - a.y) / L * sg, ny = -(b.x - a.x) / L * sg, k = Math.max(1, Math.round(L / arc)), c = L / k;
+      for (var j = 0; j < k; j++) for (var s = (cloud.length ? 1 : 0); s <= 8; s++) {
+        var t = (j + s / 8) / k, bump = Math.sin(Math.PI * s / 8) * c * CLOUD_BULGE;
+        cloud.push({ x: a.x + (b.x - a.x) * t + nx * bump, y: a.y + (b.y - a.y) * t + ny * bump });
+      }
+    }
+    // '/' 빗금: x + y = k 선들을 다각형으로 자른다 (간격은 선에 수직으로 HATCH_GAP·D)
+    var hatch = [], step = HATCH_GAP * D * Math.SQRT2, kmin = Infinity, kmax = -Infinity;
+    P.forEach(function (p) { kmin = Math.min(kmin, p.x + p.y); kmax = Math.max(kmax, p.x + p.y); });
+    for (var kk = kmin + step / 2; kk < kmax; kk += step) {
+      var xs = [];
+      for (i = 0; i < n; i++) {
+        var p1 = P[i], p2 = P[(i + 1) % n], f1 = p1.x + p1.y - kk, f2 = p2.x + p2.y - kk;
+        if ((f1 < 0) !== (f2 < 0)) { var u = f1 / (f1 - f2); xs.push(p1.x + (p2.x - p1.x) * u); }
+      }
+      xs.sort(function (m, q) { return m - q; });
+      for (i = 0; i + 1 < xs.length; i += 2) hatch.push([{ x: xs[i], y: kk - xs[i] }, { x: xs[i + 1], y: kk - xs[i + 1] }]);
+    }
+    var ox = d.x * W, oy = d.y * H;
+    function exit(ang, maxPx) {
+      var dx = Math.cos(ang), dy = Math.sin(ang), best = 0;
+      for (var m = 0; m < n; m++) {
+        var p = P[m], q = P[(m + 1) % n], ex = q.x - p.x, ey = q.y - p.y, den = dx * ey - dy * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        var tt = ((p.x - ox) * ey - (p.y - oy) * ex) / den, uu = ((p.x - ox) * dy - (p.y - oy) * dx) / den;
+        if (uu >= 0 && uu <= 1 && tt > best && tt < maxPx) best = tt;
+      }
+      return best;
+    }
+    return { poly: P, cloud: cloud, hatch: hatch, box: box, exit: exit };
+  }
+  // 화면: 마커(기준점) 안에 넣는 SVG — 마커를 끌면 범위도 함께 움직인다. 누르기는 받지 않는다(넓은 범위 위에서도 도면 이동)
+  function areaSvg(d, W, H, D, color) {
+    var g = areaGeom(d, W, H, D), NS = 'http://www.w3.org/2000/svg', pad = D * CLOUD_BULGE * CLOUD_ARC + D * 0.1;
+    var x0 = g.box.x0 - pad, y0 = g.box.y0 - pad, w = g.box.x1 - g.box.x0 + pad * 2, hh = g.box.y1 - g.box.y0 + pad * 2;
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'mk-area'); svg.setAttribute('viewBox', '0 0 ' + w + ' ' + hh);
+    svg.style.left = (x0 - d.x * W) + 'px'; svg.style.top = (y0 - d.y * H) + 'px'; svg.style.width = w + 'px'; svg.style.height = hh + 'px';
+    function P(p) { return (p.x - x0).toFixed(1) + ',' + (p.y - y0).toFixed(1); }
+    var ht = document.createElementNS(NS, 'path');
+    ht.setAttribute('d', g.hatch.map(function (s) { return 'M' + P(s[0]) + 'L' + P(s[1]); }).join(''));
+    ht.setAttribute('stroke', color); ht.setAttribute('stroke-width', Math.max(1, D * HATCH_LW)); ht.setAttribute('fill', 'none');
+    var cl = document.createElementNS(NS, 'polygon');
+    cl.setAttribute('points', g.cloud.map(P).join(' '));
+    cl.setAttribute('stroke', color); cl.setAttribute('stroke-width', Math.max(1, D * AREA_LW)); cl.setAttribute('fill', 'none'); cl.setAttribute('stroke-linejoin', 'round');
+    // 잡는 띠 (18.36.3): 구름선 둘레를 누르고 끌면 범위째 이동. 안쪽은 비워 둬서 넓은 범위 위에서도 도면 이동이 된다
+    var gb = document.createElementNS(NS, 'polygon');
+    gb.setAttribute('points', g.cloud.map(P).join(' ')); gb.setAttribute('class', 'mk-grab');
+    gb.setAttribute('stroke', 'transparent'); gb.setAttribute('stroke-width', D * 1.0); gb.setAttribute('fill', 'none'); // 띠 너비 = 번호 원 지름 (안·밖 반씩)
+    svg.appendChild(ht); svg.appendChild(cl); svg.appendChild(gb);
+    return svg;
+  }
+  // 내보내기 캔버스
+  function drawAreaOn(ctx, d, W, H, D, color) {
+    var g = areaGeom(d, W, H, D);
+    ctx.save();
+    ctx.strokeStyle = color; ctx.lineWidth = Math.max(1, D * HATCH_LW); ctx.lineCap = 'butt';
+    ctx.beginPath(); g.hatch.forEach(function (s) { ctx.moveTo(s[0].x, s[0].y); ctx.lineTo(s[1].x, s[1].y); }); ctx.stroke();
+    ctx.lineWidth = Math.max(1, D * AREA_LW); ctx.lineJoin = 'round';
+    ctx.beginPath(); g.cloud.forEach(function (p, k) { if (k) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); }); ctx.closePath(); ctx.stroke();
+    ctx.restore();
+    return g;
+  }
+  // 손으로 그린 선(도면 px) → 단순화한 다각형. 너무 작으면 null
+  function simplify(pts, tol) {
+    if (pts.length < 3) return pts.slice();
+    var keep = new Array(pts.length); keep[0] = keep[pts.length - 1] = true;
+    (function dp(s, e) {
+      var a = pts[s], b = pts[e], L = Math.hypot(b.x - a.x, b.y - a.y), mx = 0, mi = -1;
+      for (var i = s + 1; i < e; i++) {
+        var p = pts[i], dd = L ? Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / L : Math.hypot(p.x - a.x, p.y - a.y);
+        if (dd > mx) { mx = dd; mi = i; }
+      }
+      if (mx > tol && mi > 0) { keep[mi] = true; dp(s, mi); dp(mi, e); }
+    })(0, pts.length - 1);
+    return pts.filter(function (p, i) { return keep[i]; });
+  }
+  // 그린 범위 → { area, x, y } (비율) 또는 null(너무 작음)
+  /* 범위 자동 보정 (18.36.3, 사용자: "둘 다 적용") — 손으로 그린 선을 모양에 따라 다듬는다
+     1) 끝이 처음 선을 넘어 겹치면 겹친 자리에서 끊어 마감
+     2) 누가 봐도 둥글면(꺾임 없이 고르게 휨) → 둘레를 매끄럽게
+     3) 각지면(꼭짓점 몇 개, 뚜렷한 꺾임) → 가로·세로에 가까운 변은 반듯하게(네모면 직사각형)
+     4) 애매하면 그린 대로(가볍게 줄이기만) */
+  function segX(a, b, c, d) { // 선분 ab 와 cd 의 교점 (없으면 null)
+    var r = { x: b.x - a.x, y: b.y - a.y }, s = { x: d.x - c.x, y: d.y - c.y }, den = r.x * s.y - r.y * s.x;
+    if (Math.abs(den) < 1e-12) return null;
+    var t = ((c.x - a.x) * s.y - (c.y - a.y) * s.x) / den, u = ((c.x - a.x) * r.y - (c.y - a.y) * r.x) / den;
+    return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? { x: a.x + r.x * t, y: a.y + r.y * t } : null;
+  }
+  function closeLoop(pts) { // 끝 쪽 선이 앞쪽 선과 겹치면 그 교점에서 고리를 닫는다
+    var n = pts.length;
+    for (var i = n - 2; i >= Math.floor(n / 2); i--) {
+      for (var j = 0; j < i - 2; j++) {
+        var x = segX(pts[i], pts[i + 1], pts[j], pts[j + 1]);
+        if (x) return [x].concat(pts.slice(j + 1, i + 1));
+      }
+    }
+    return pts;
+  }
+  function polyStats(P) {
+    var A = 0, per = 0;
+    for (var i = 0; i < P.length; i++) { var a = P[i], b = P[(i + 1) % P.length]; A += a.x * b.y - b.x * a.y; per += Math.hypot(b.x - a.x, b.y - a.y); }
+    return { A: Math.abs(A / 2), per: per };
+  }
+  function turns(Q) { // 꼭짓점마다 꺾인 각 (도)
+    return Q.map(function (p, i) {
+      var a = Q[(i - 1 + Q.length) % Q.length], b = Q[(i + 1) % Q.length];
+      var t = Math.atan2(b.y - p.y, b.x - p.x) - Math.atan2(p.y - a.y, p.x - a.x);
+      while (t > Math.PI) t -= 2 * Math.PI; while (t < -Math.PI) t += 2 * Math.PI;
+      return Math.abs(t) * 180 / Math.PI;
+    });
+  }
+  function convexHull(P) { // 볼록 껍질 (monotone chain)
+    var p = P.slice().sort(function (a, b) { return a.x - b.x || a.y - b.y; }), lo = [], up = [];
+    function cr(o, a, b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); }
+    p.forEach(function (q) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); });
+    for (var i = p.length - 1; i >= 0; i--) { var q = p[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+    lo.pop(); up.pop(); return lo.concat(up);
+  }
+  function simplifyClosed(P, tol) { var Q = simplify(P.concat([P[0]]), tol); Q.pop(); return Q; }
+  function smoothClosed(P, D) { // 고르게 다시 나눠 이웃 평균 → 둥근 둘레
+    var st = polyStats(P), N = Math.max(24, Math.min(120, Math.round(st.per / (D * 0.3)))), step = st.per / N, out = [], acc = 0, k = 0;
+    for (var i = 0; i < P.length && out.length < N; i++) {
+      var a = P[i], b = P[(i + 1) % P.length], L = Math.hypot(b.x - a.x, b.y - a.y);
+      while (acc <= L && out.length < N) { var t = L ? acc / L : 0; out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }); acc += step; }
+      acc -= L; k++;
+    }
+    for (var pass = 0; pass < 6; pass++) {
+      out = out.map(function (p, i) { var a = out[(i - 1 + out.length) % out.length], b = out[(i + 1) % out.length]; return { x: (a.x + 2 * p.x + b.x) / 4, y: (a.y + 2 * p.y + b.y) / 4 }; });
+    }
+    return simplifyClosed(out, D * 0.03);
+  }
+  function squareUp(Q) { // 가로·세로에 가까운(20° 안) 변은 반듯하게, 꼭짓점 = 이웃 변 직선의 교점
+    var SNAP = 20 * Math.PI / 180, n = Q.length, E = [];
+    for (var i = 0; i < n; i++) {
+      var a = Q[i], b = Q[(i + 1) % n], ang = Math.atan2(b.y - a.y, b.x - a.x), h = Math.abs(Math.sin(ang)), w = Math.abs(Math.cos(ang));
+      var kind = h < Math.sin(SNAP) ? 'H' : w < Math.sin(SNAP) ? 'V' : 'D';
+      E.push({ kind: kind, a: a, b: b, c: kind === 'H' ? (a.y + b.y) / 2 : kind === 'V' ? (a.x + b.x) / 2 : 0 });
+    }
+    // 같은 방향(H-H, V-V)이 이어지면 한 변으로 합친다
+    for (var m = 0; m < E.length && E.length > 3; m++) {
+      var e1 = E[m], e2 = E[(m + 1) % E.length];
+      if (e1.kind !== 'D' && e1.kind === e2.kind) { e1.b = e2.b; e1.c = (e1.c + e2.c) / 2; E.splice((m + 1) % E.length, 1); m--; }
+    }
+    function line(e) { return e.kind === 'H' ? { p: { x: 0, y: e.c }, d: { x: 1, y: 0 } } : e.kind === 'V' ? { p: { x: e.c, y: 0 }, d: { x: 0, y: 1 } } : { p: e.a, d: { x: e.b.x - e.a.x, y: e.b.y - e.a.y } }; }
+    return E.map(function (e, i) {
+      var pe = E[(i - 1 + E.length) % E.length], L1 = line(pe), L2 = line(e), den = L1.d.x * L2.d.y - L1.d.y * L2.d.x;
+      if (Math.abs(den) < 1e-9) return e.a;
+      var t = ((L2.p.x - L1.p.x) * L2.d.y - (L2.p.y - L1.p.y) * L2.d.x) / den;
+      return { x: L1.p.x + L1.d.x * t, y: L1.p.y + L1.d.y * t };
+    });
+  }
+  function tidyArea(px, D) {
+    var pts = px.filter(function (p, i) { return !i || Math.hypot(p.x - px[i - 1].x, p.y - px[i - 1].y) > 0.5; });
+    if (pts.length < 3) return { P: pts, kind: 'raw' };
+    pts = closeLoop(pts);
+    var bx = Math.max.apply(null, pts.map(function (p) { return p.x; })) - Math.min.apply(null, pts.map(function (p) { return p.x; }));
+    var by = Math.max.apply(null, pts.map(function (p) { return p.y; })) - Math.min.apply(null, pts.map(function (p) { return p.y; }));
+    var diag = Math.hypot(bx, by), Q = simplifyClosed(pts, diag * 0.06), tq = turns(Q);
+    var st = polyStats(pts), circ = st.per ? 4 * Math.PI * st.A / (st.per * st.per) : 0;
+    // 원래 선에서 잰 '그 자리의 꺾임': 앞뒤로 둘레의 2.5% 떨어진 점 방향 차이 → 뾰족한 모서리만 크게 나온다 (타원 끝은 작음)
+    var n = pts.length, cum = [0];
+    for (var i = 1; i <= n; i++) cum.push(cum[i - 1] + Math.hypot(pts[i % n].x - pts[i - 1].x, pts[i % n].y - pts[i - 1].y));
+    var per = cum[n], arm = per * 0.025;
+    function at(s) { s = ((s % per) + per) % per; var k = 0; while (cum[k + 1] < s) k++; var a = pts[k], b = pts[(k + 1) % n], L = cum[k + 1] - cum[k], t = L ? (s - cum[k]) / L : 0; return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; }
+    function localTurn(s) { var p = at(s), a = at(s - arm), b = at(s + arm); var t = Math.atan2(b.y - p.y, b.x - p.x) - Math.atan2(p.y - a.y, p.x - a.x); while (t > Math.PI) t -= 2 * Math.PI; while (t < -Math.PI) t += 2 * Math.PI; return Math.abs(t) * 180 / Math.PI; }
+    function sOf(q) { var bi = 0, bd = Infinity; for (var k = 0; k < n; k++) { var dd = Math.hypot(pts[k].x - q.x, pts[k].y - q.y); if (dd < bd) { bd = dd; bi = k; } } return cum[bi]; }
+    var corners = Q.filter(function (q, k) { return tq[k] >= 35; }), sharp = corners.filter(function (q) { return localTurn(sOf(q)) >= 50; }).length;
+    if (Q.length >= 3 && Q.length <= 8 && corners.length >= 3 && sharp >= corners.length - 1) { // 각진 모양: 큰 꺾임이 모두(하나 빼고) 뾰족
+      var S2 = squareUp(Q);
+      if (S2.length >= 3 && polyStats(S2).A > st.A * 0.5) return { P: S2, kind: 'square' };
+    }
+    var maxLocal = 0; for (var s = 0; s < per; s += per / 60) maxLocal = Math.max(maxLocal, localTurn(s));
+    var hull = polyStats(convexHull(pts)).A;
+    if (maxLocal < 45 && circ > 0.55 && hull && st.A / hull > 0.92) return { P: smoothClosed(pts, D), kind: 'round' }; // 둥근 모양: 뾰족한 데 없고 볼록
+    var R = simplify(pts, D * 0.12);
+    if (R.length > 3 && Math.hypot(R[0].x - R[R.length - 1].x, R[0].y - R[R.length - 1].y) < D * 0.3) R.pop(); // 끝점이 시작점과 거의 같으면 하나로
+    return { P: R, kind: 'raw' };
+  }
+  function areaFromStroke(v, ratioPts) {
+    var D = v.D || markD(v), px = ratioPts.map(function (q) { return { x: clamp01(q.x) * v.W, y: clamp01(q.y) * v.H }; });
+    var td = tidyArea(px, D), P = td.P.map(function (p) { return { x: Math.max(0, Math.min(v.W, p.x)), y: Math.max(0, Math.min(v.H, p.y)) }; });
+    if (P.length < 3) return null;
+    var A = 0, cx = 0, cy = 0;
+    for (var i = 0; i < P.length; i++) { var a = P[i], b = P[(i + 1) % P.length], cr = a.x * b.y - b.x * a.y; A += cr; cx += (a.x + b.x) * cr; cy += (a.y + b.y) * cr; }
+    A /= 2;
+    var bw = Math.max.apply(null, P.map(function (p) { return p.x; })) - Math.min.apply(null, P.map(function (p) { return p.x; }));
+    var bh = Math.max.apply(null, P.map(function (p) { return p.y; })) - Math.min.apply(null, P.map(function (p) { return p.y; }));
+    if (Math.abs(A) < (D * 0.5) * (D * 0.5) || bw < D * 0.5 || bh < D * 0.5) return null;
+    cx /= 6 * A; cy /= 6 * A;
+    if (!inPoly(P, cx, cy)) { // ㄷ자 등 무게중심이 밖이면: 그 높이에서 가장 넓은 안쪽 구간의 가운데
+      var xs = [];
+      for (i = 0; i < P.length; i++) { var p1 = P[i], p2 = P[(i + 1) % P.length]; if ((p1.y > cy) !== (p2.y > cy)) xs.push(p1.x + (p2.x - p1.x) * (cy - p1.y) / (p2.y - p1.y)); }
+      xs.sort(function (m, q) { return m - q; });
+      var best = -1; for (i = 0; i + 1 < xs.length; i += 2) if (xs[i + 1] - xs[i] > best) { best = xs[i + 1] - xs[i]; cx = (xs[i] + xs[i + 1]) / 2; }
+    }
+    return { area: P.map(function (p) { return [round4(p.x / v.W), round4(p.y / v.H)]; }), x: round4(cx / v.W), y: round4(cy / v.H), kind: td.kind };
+  }
+  // 범위 번호 원 기본 자리: 범위 왼쪽 바깥(안 되면 오른쪽·위·아래), 기준점 높이. D 단위 오프셋
+  function areaOff(v, r) {
+    var D = v.D || markD(v), g = areaGeom({ area: r.area, x: r.x, y: r.y }, v.W, v.H, D), ax = r.x * v.W, ay = r.y * v.H, m = LB_RAD + 0.45;
+    var c = [{ x: (g.box.x0 - ax) / D - m, y: 0 }, { x: (g.box.x1 - ax) / D + m, y: 0 }, { x: 0, y: (g.box.y0 - ay) / D - m }, { x: 0, y: (g.box.y1 - ay) / D + m }];
+    for (var i = 0; i < c.length; i++) {
+      var px = ax + c[i].x * D, py = ay + c[i].y * D;
+      if (px > LB_RAD * D && py > LB_RAD * D && px < v.W - LB_RAD * D && py < v.H - LB_RAD * D) return round2o(c[i]);
+    }
+    return round2o(c[0]);
   }
 
   /* 위치도 내보내기(18.21.0): 화면 마커(drawMarkers)와 같은 모양·크기로 캔버스에 그린다.
      ctx: 도면 그림 크기(W×H) 캔버스, frame: 도곽 비율(없으면 그림 전체) */
   function drawMarksOn(ctx, W, H, frame, rows) {
-    var D = markD({ W: W, H: H, frame: frame });
-    rows.forEach(function (d) {
+    var D = markD({ W: W, H: H, frame: frame }), geo = {};
+    // 1) 모든 범위(구름선·빗금)를 먼저 → 2) 점·지시선·번호 원을 그 위에 (점 > 범위 > 도면)
+    rows.forEach(function (d) { if (hasXY(d) && hasArea(d)) geo[d.id] = drawAreaOn(ctx, d, W, H, D, DM.markColor(d)); });
+    areaFirst(rows).forEach(function (d) {
       if (!hasXY(d)) return;
-      var c = DM.markColor(d), px = d.x * W, py = d.y * H, off = labelOff(d);
-      var gap = Math.hypot(off.x, off.y) - LB_RAD - DOT_RAD;
+      var c = DM.markColor(d), px = d.x * W, py = d.y * H, off = labelOff(d), len = Math.hypot(off.x, off.y), a = Math.atan2(off.y, off.x);
+      var ar = geo[d.id] || null, r0 = ar ? ar.exit(a, (len - LB_RAD) * D) / D : DOT_RAD;
+      var gap = len - LB_RAD - r0;
       ctx.save();
-      if (gap >= GAP + 0.12) { // 지시선: 점 가장자리 → 번호 원 가장자리
-        var a = Math.atan2(off.y, off.x);
+      if (gap >= (ar ? 0.05 : GAP + 0.12)) { // 지시선: 점(범위) 가장자리 → 번호 원 가장자리
         ctx.strokeStyle = c; ctx.lineWidth = Math.max(1, D * 0.045); ctx.lineCap = 'butt';
         ctx.beginPath();
-        ctx.moveTo(px + Math.cos(a) * DOT_RAD * D, py + Math.sin(a) * DOT_RAD * D);
-        ctx.lineTo(px + Math.cos(a) * (DOT_RAD + gap) * D, py + Math.sin(a) * (DOT_RAD + gap) * D);
+        ctx.moveTo(px + Math.cos(a) * r0 * D, py + Math.sin(a) * r0 * D);
+        ctx.lineTo(px + Math.cos(a) * (r0 + gap) * D, py + Math.sin(a) * (r0 + gap) * D);
         ctx.stroke();
       }
       ctx.fillStyle = c;
-      ctx.beginPath(); ctx.arc(px, py, DOT_RAD * D, 0, Math.PI * 2); ctx.fill();
+      if (!ar) { ctx.beginPath(); ctx.arc(px, py, DOT_RAD * D, 0, Math.PI * 2); ctx.fill(); }
       var bw = Math.max(1, D * 0.055), cx = px + off.x * D, cy = py + off.y * D;
       ctx.strokeStyle = c; ctx.lineWidth = bw;
       ctx.beginPath(); ctx.arc(cx, cy, D / 2 - bw / 2, 0, Math.PI * 2); ctx.stroke();
@@ -746,9 +997,10 @@
       var ids = Object.keys(v.ptrs);
       // 옆 입력창이 떠 있으면 도면은 이동·확대만 (마킹 추가·옮기기·편집은 창을 닫은 뒤)
       if (ids.length === 1 && ui.sideOpen()) { v.gesture = { type: 'one', sx: cX(e), sy: cY(e), lx: cX(e), ly: cY(e), moved: false, lock: true, tx0: v.tx, ty0: v.ty }; return; }
-      if (ids.length === 1 && pathMode) { // 경로 재정렬: 선 긋기 시작 (마커 위에서 시작해도 선)
+      if (ids.length === 1 && (pathMode || areaMode)) { // 경로 재정렬·범위 그리기: 선 긋기 시작 (마커 위에서 시작해도 선)
         var r0 = rectOf(el);
-        v.gesture = { type: 'path', pts: [toRatio(v, cX(e), cY(e))], scr: [{ x: cX(e) - r0.left, y: cY(e) - r0.top }], len: 0 };
+        v.gesture = { type: 'path', area: !!areaMode, pts: [toRatio(v, cX(e), cY(e))], scr: [{ x: cX(e) - r0.left, y: cY(e) - r0.top }], len: 0 };
+        v.svg.classList.toggle('area', !!areaMode);
         drawPath(v, v.gesture.scr);
         return;
       }
@@ -764,6 +1016,9 @@
         if (lb) { // 번호 원: 손가락이 원 안의 어디를 잡았는지 기억 (끌 때 튀지 않게, D 단위)
           var a = rectOf(mk), off = curOff(lb), u = unitPx(v);
           v.gesture.grab = { x: (cX(e) - a.left) / u - off.x, y: (cY(e) - a.top) / u - off.y };
+        } else if (mk) { // 점·범위 테두리: 잡은 곳과 기준점의 차이 (범위는 테두리를 잡아도 튀지 않게)
+          var q0 = toRatio(v, cX(e), cY(e));
+          v.gesture.mgrab = { x: q0.x - parseFloat(mk.style.left) / 100, y: q0.y - parseFloat(mk.style.top) / 100 };
         }
       } else if (ids.length === 2) {
         var a = v.ptrs[ids[0]], b = v.ptrs[ids[1]];
@@ -812,6 +1067,7 @@
         g.mk.classList.add('drag');
       } else if (g.mk) { // 마커(점) 끌기: 점과 번호 원이 함께 이동 (미리보기)
         var q = toRatio(v, cX(e), cY(e));
+        if (g.mgrab) q = { x: q.x - g.mgrab.x, y: q.y - g.mgrab.y };
         g.mk.style.left = (clamp01(q.x) * 100) + '%'; g.mk.style.top = (clamp01(q.y) * 100) + '%';
         g.mk.classList.add('drag');
       } else {
@@ -827,7 +1083,7 @@
       if (g && g.type === 'path') {
         v.gesture = null;
         if (e.type === 'pointercancel') { clearPath(v); return; }
-        finishPath(v, g.pts, g.len);
+        if (g.area) finishArea(v, g.pts, g.len); else finishPath(v, g.pts, g.len);
         return;
       }
       if (g && g.type === 'view') {
@@ -855,9 +1111,15 @@
         return;
       }
       if (g.mk && g.moved) { // 마커 이동 저장 (번호 원을 직접 옮긴 적이 없으면 새 자리에서 자동 배치)
+        if (g.mgrab) q = { x: q.x - g.mgrab.x, y: q.y - g.mgrab.y };
         var mid = g.mk.getAttribute('data-id'), md = S.defects.find(function (d) { return d.id === mid; });
-        var mp = { x: round4(clamp01(q.x)), y: round4(clamp01(q.y)) }, ml = autoLayout(v, { id: mid, x: mp.x, y: mp.y, fixedOff: md && md.loManual ? labelOff(md) : null });
-        if (md && !md.loManual) { mp.lox = ml.off.x; mp.loy = ml.off.y; }
+        var mp = { x: round4(clamp01(q.x)), y: round4(clamp01(q.y)) }, mar = hasArea(md);
+        if (mar) { // 범위 마킹: 범위째 옮기고, 번호 원은 범위에 대한 자리 그대로
+          var ddx = mp.x - md.x, ddy = mp.y - md.y;
+          mp.area = md.area.map(function (k) { return [round4(clamp01(k[0] + ddx)), round4(clamp01(k[1] + ddy))]; });
+        }
+        var ml = autoLayout(v, { id: mid, x: mp.x, y: mp.y, fixedOff: md && (md.loManual || mar) ? labelOff(md) : null });
+        if (md && !md.loManual && !mar) { mp.lox = ml.off.x; mp.loy = ml.off.y; }
         ui.guard(function () { return S.updateDefects([{ id: mid, patch: mp }].concat(ml.others)); })();
         return;
       }
@@ -896,7 +1158,7 @@
     }, { passive: false });
   }
   function curOff(lb) { return { x: parseFloat(lb.dataset.ox), y: parseFloat(lb.dataset.oy) }; }
-  function resetMarker(mk) { mk.classList.remove('drag'); if (V) { drawMarkers(V, S.defects.filter(function (d) { return d.floor === S.project.activeFloor; })); drawCovers(V); DM.views.draw(V); } }
+  function resetMarker(mk) { mk.classList.remove('drag'); if (V) { drawMarkers(V, S.defects.filter(function (d) { return d.floor === S.project.activeFloor; })); drawCovers(V); DM.views.draw(V); drawLayers(V); } }
   function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) || 1; }
   function clamp01(n) { return Math.max(0, Math.min(1, n)); }
   function round4(n) { return Math.round(n * 10000) / 10000; }
@@ -948,7 +1210,7 @@
       }) }, '덮개 지우기')]);
   }
   function startCover() {
-    cancelPlacing(); cancelPath(true); cancelView(true); addMode = false;
+    cancelPlacing(); cancelPath(true); cancelView(true); cancelArea(true); addMode = false;
     coverMode = { first: null, unlayer: ui.pushLayer(function () { cancelCover(); }) }; // 뒤로가기로 끄기
     rerender();
   }
@@ -981,7 +1243,7 @@
      위치 미지정 행은 마킹 뒤에 기존 순서대로 붙는다. '같은 층 내 위치별 번호 분리'가 켜져 있으면 천장/그 외 각각 경로 순서. */
   var pathMode = null; // { unlayer }
   function startPath() {
-    cancelPlacing(); cancelCover(true); cancelView(true); addMode = false;
+    cancelPlacing(); cancelCover(true); cancelView(true); cancelArea(true); addMode = false;
     pathMode = { unlayer: ui.pushLayer(function () { cancelPath(); }) }; // 뒤로가기로 취소
     rerender();
   }
@@ -1029,6 +1291,46 @@
         ui.toast(before === after ? '이미 경로 순서와 같습니다.' : '경로 순서로 마킹 ' + rows.length + '건의 번호를 다시 매겼습니다' + split + '. 실행 취소 가능', 3500);
       });
     })();
+  }
+
+  /* ---------- 범위 마킹 그리기 ----------
+     [범위 마킹] 을 켜고 한 손가락으로 결함 범위를 둘러 그리면 손을 뗄 때 새 결함(범위 마킹)이 생기고 단계별 입력이 뜬다.
+     켜 둔 채 여러 개를 이어 그릴 수 있다. 편집창의 [범위 다시 그리기] 는 그 결함 하나만(그냥 누르면 점 마킹으로 바꿈). */
+  var areaMode = null; // { unlayer, id: 다시 그릴 결함 id 또는 null(새 결함), label }
+  function startArea(id) {
+    cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); cancelCalib(true); addMode = false;
+    var d = id && S.defects.find(function (x) { return x.id === id; });
+    areaMode = { id: d ? d.id : null, label: d ? 'No.' + d.no + ' ' + (d.typeShape || '') : '', unlayer: ui.pushLayer(function () { cancelArea(); }) };
+    rerender();
+  }
+  function cancelArea(silent) {
+    if (!areaMode) return;
+    var u = areaMode.unlayer; areaMode = null; if (u) u();
+    if (V) clearPath(V);
+    if (!silent) rerender();
+  }
+  function finishArea(v, ratioPts, scrLen) {
+    var redo = areaMode && areaMode.id, floor = S.project.activeFloor;
+    v.svg.classList.add('fade'); setTimeout(function () { clearPath(v); v.svg.classList.remove('area'); }, 400);
+    if (redo && scrLen < 12) { // 다시 그리기에서 그냥 누르기: 점 마킹으로
+      var q = ratioPts[0]; if (q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1) return;
+      var p0 = { x: round4(q.x), y: round4(q.y), area: null }, l0 = autoLayout(v, { id: redo, x: p0.x, y: p0.y });
+      p0.lox = l0.off.x; p0.loy = l0.off.y; p0.loManual = false;
+      cancelArea(true);
+      ui.guard(function () { return S.updateDefects([{ id: redo, patch: p0 }].concat(l0.others)).then(function () { ui.toast('점 마킹으로 바꿨습니다. (실행 취소 가능)'); }); })();
+      return;
+    }
+    var r = scrLen < 30 ? null : areaFromStroke(v, ratioPts);
+    if (!r) { ui.toast('범위를 조금 더 크게 둘러 그려 주세요.'); return; }
+    var off = areaOff(v, r), lay = autoLayout(v, { id: redo || null, x: r.x, y: r.y, fixedOff: off });
+    var patch = { x: r.x, y: r.y, area: r.area, lox: off.x, loy: off.y, loManual: false };
+    if (redo) {
+      cancelArea(true);
+      ui.guard(function () { return S.updateDefects([{ id: redo, patch: patch }].concat(lay.others)).then(function () { ui.toast('범위를 다시 그렸습니다. (실행 취소 가능)'); }); })();
+      return;
+    }
+    patch.floor = floor; patch.markColor = S.project.settings.newMarkColor || '';
+    ui.guard(function () { return S.addDefect(patch, lay.others).then(function (d) { DM.quickDefect(d.id); }); })();
   }
 
   /* ---------- 마킹 색 (도면 범례) ----------
@@ -1103,8 +1405,8 @@
     });
   }
 
-  DM.registerTab({ id: 'plan', label: '결함위치도', order: 2, render: render, leave: function () { cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); cancelCalib(true); } });
-  DM.plan = { importPlan: importPlan, loadPdfJs: loadPdfJs, openLegend: openLegend, startCalib: startCalib }; // 테스트·후속 단계용
+  DM.registerTab({ id: 'plan', label: '결함위치도', order: 2, render: render, leave: function () { cancelPlacing(); cancelPath(true); cancelCover(true); cancelView(true); cancelCalib(true); cancelArea(true); } });
+  DM.plan = { importPlan: importPlan, loadPdfJs: loadPdfJs, openLegend: openLegend, startCalib: startCalib, startArea: startArea, areaFromStroke: areaFromStroke, areaOff: areaOff }; // 테스트·후속 단계용
   // 장비조사 위치도(equipplan.js)가 같은 뷰어·확대·도면 불러오기·경로 계산을 쓴다
   DM.planCore = {
     splitLayout: splitLayout, setOverlay: setOverlay, toolBar: toolBar, moreBtn: moreBtn, modeBtn: modeBtn, floorCtl: floorCtl, modeBand: modeBand,
@@ -1123,7 +1425,7 @@
       });
     },
     planOf: planOf, frameLong: frameLong, detectFrame: detectFrame, frameFor: frameFor, frameOf: frameOf, FRAME_V: FRAME_V, drawMarksOn: drawMarksOn,
-    coversOf: coversOf, drawCoversOn: drawCoversOn, COVER_LABEL: COVER_LABEL, markD: markD, labelOff: labelOff, LB_RAD: LB_RAD, DOT_RAD: DOT_RAD, GAP: GAP,
+    coversOf: coversOf, drawCoversOn: drawCoversOn, COVER_LABEL: COVER_LABEL, markD: markD, labelOff: labelOff, hasArea: hasArea, areaGeom: areaGeom, LB_RAD: LB_RAD, DOT_RAD: DOT_RAD, GAP: GAP,
   };
   // 여러 쪽 PDF 일괄 불러오기(floors.js)용
   DM.pdfTools = { open: openPdf, close: closePdf, render: renderPdfPage, toBlob: canvasToBlob, thumb: thumbOf, isPdf: isPdf, isCad: isCad, legend: legendOf };

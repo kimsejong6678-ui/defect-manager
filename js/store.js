@@ -14,6 +14,8 @@
     ds.forEach(function (d) { if (d.oldPhotoId) ids.push(d.oldPhotoId); if (d.newPhotoId) ids.push(d.newPhotoId); (d.audioIds || []).forEach(function (a) { ids.push(a); }); });
     Object.keys(p.plans || {}).forEach(function (f) {
       var v = p.plans[f] || {}; ['base', 'equip', 'baseSrc', 'equipSrc'].forEach(function (k) { if (v[k]) ids.push(v[k]); });
+      // PC 판 '실 명 숨기기' 전 원래 도면 (되돌리기용, 18.35.0) — 태블릿에서 백업을 열어도 지우지 않는다
+      if (v.hideOrig) ['base', 'baseSrc'].forEach(function (k) { if (v.hideOrig[k]) ids.push(v.hideOrig[k]); });
       (v.views || []).forEach(function (w) { if (w.photoId) ids.push(w.photoId); (w.photoIds || []).forEach(function (x) { ids.push(x); }); });
     });
     return ids;
@@ -186,18 +188,24 @@
   };
   // 여러 쪽 도면 일괄 등록: entries [{name, rec}] 순서대로 층을 만들거나(없으면 뒤에 추가) 그 층 도면을 바꾼다.
   // 새 프로젝트의 비어 있는 기본 층(행·도면 없음)은 도면 층으로 대체한다.
-  S.importFloorPlans = function (entries) {
+  // src: 원본 PDF 레코드(kind 'plansrc', 18.34.0) — 같은 파일을 이미 보관 중이면 그것을 다시 쓴다
+  S.importFloorPlans = function (entries, src) {
     var p = S.project;
+    var same = src && Object.keys(p.plans || {}).map(function (f) { var v = p.plans[f] || {}; return [v.baseSrcInfo, v.equipSrcInfo]; })
+      .reduce(function (a, x) { return a.concat(x); }, []).filter(function (x) { return x && x.name === src.name && x.bytes === src.bytes; })[0];
+    var srcId = src ? (same ? same.id : src.id) : null;
     return entries.reduce(function (ch, en) {
       return ch.then(function () { return S._write(function () { return DM.db.put('images', en.rec); }); });
-    }, Promise.resolve()).then(function () {
+    }, src && !same ? S._write(function () { return DM.db.put('images', src); }) : Promise.resolve()).then(function () {
       var names = entries.map(function (en) { return en.name; });
       var empty = p.floors.filter(function (f) { var u = S.floorUsage(f); return names.indexOf(f) < 0 && !u.defects && !u.equips && !u.plan && !u.equipPlan; });
       if (empty.length === p.floors.length) { p.floors = []; if (p.plans) empty.forEach(function (f) { delete p.plans[f]; }); }
       p.plans = p.plans || {};
       entries.forEach(function (en) {
         if (p.floors.indexOf(en.name) < 0) p.floors.push(en.name);
-        (p.plans[en.name] = p.plans[en.name] || {}).base = en.rec.id;
+        var e = p.plans[en.name] = p.plans[en.name] || {};
+        e.base = en.rec.id;
+        if (srcId) { e.baseSrc = srcId; e.baseSrcInfo = { id: srcId, name: src.name, bytes: src.bytes }; } else { delete e.baseSrc; delete e.baseSrcInfo; }
       });
       if (p.floors.indexOf(p.activeFloor) < 0) p.activeFloor = entries[0].name;
       return floorChanged([], []);
@@ -304,6 +312,20 @@
     if (opt && opt.remote) S.markRemote([d.id].concat((others || []).map(function (u) { return u.id; })));
     return S._commit([d].concat(applyPatches(others))).then(function () { return d; });
   };
+  // 여러 행 한꺼번에 추가 (예전 위치도 마킹 가져오기, PC 판) — 층마다 그 층의 마지막 행 뒤에 주어진 순서대로. 실행 취소 한 번.
+  S.addDefects = function (patches) {
+    if (!patches || !patches.length) return Promise.resolve([]);
+    S.pushSnapshot();
+    var out = [], tick = 0;
+    patches.forEach(function (patch) {
+      var d = DM.newDefect(S.project.id, Object.assign({ floor: S.project.activeFloor }, patch)), at = -1;
+      S.defects.forEach(function (x, i) { if (x.floor === d.floor) at = i; });
+      S.defects.splice(at < 0 ? S.defects.length : at + 1, 0, d);
+      d.seq = (at < 0 ? 1e9 : S.defects[at].seq) + 1e-4 * (++tick);
+      out.push(d);
+    });
+    return S._commit(out).then(function () { return out; });
+  };
   function applyPatches(list) {
     var now = Date.now(), out = [];
     (list || []).forEach(function (u) {
@@ -327,7 +349,7 @@
     if (opt && opt.remote) S.markRemote([id]);
     var floorChanged = patch.floor != null && patch.floor !== d.floor;
     // 다른 층으로 옮기면 이전 층 도면 기준 좌표는 의미가 없으므로 '위치 미지정'으로 (새 좌표를 함께 준 경우 제외)
-    if (floorChanged && (!('x' in patch) || (patch.x === d.x && patch.y === d.y))) { patch = Object.assign({}, patch, { x: null, y: null, lox: null, loy: null, loManual: false }); }
+    if (floorChanged && (!('x' in patch) || (patch.x === d.x && patch.y === d.y))) { patch = Object.assign({}, patch, { x: null, y: null, lox: null, loy: null, loManual: false, area: null }); }
     Object.assign(d, patch); DM.refreshType(d); d.updatedAt = Date.now();
     if (floorChanged) d.seq = 1e9; // 옮겨간 층의 맨 아래에 붙인다
     return S._commit([d]);

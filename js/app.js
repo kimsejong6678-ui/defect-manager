@@ -212,9 +212,14 @@
     var pr = document.getElementById('hdrProject');
     pr.textContent = S.project ? S.project.name : '프로젝트 없음';
   }
+  // 같은 탭을 다시 그릴 때는 스크롤 자리를 그대로 (설정에서 버튼 누를 때마다 맨 위로 튀던 것, 2026-12-09 사용자)
+  var lastTab = null;
   function renderActive() {
     var main = document.getElementById('main'), t = DM.tabs.filter(function (x) { return x.id === active; })[0];
+    var same = lastTab === active, top = same ? main.scrollTop : 0, wtop = same ? (document.scrollingElement || document.documentElement).scrollTop : 0;
+    lastTab = active;
     if (t) t.render(main);
+    if (same) { main.scrollTop = top; if (wtop) (document.scrollingElement || document.documentElement).scrollTop = wtop; }
   }
 
   /* ---------- 화면 크기별 배치 ----------

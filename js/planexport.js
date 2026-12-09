@@ -67,7 +67,7 @@
     start(1); push('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
     start(2); push('<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + n + ' >>\nendobj\n');
     pages.forEach(function (p, i) {
-      var pn = 3 + i * 3, cn = pn + 1, im = pn + 2, s = 1190.55 / Math.max(p.w, p.h);
+      var pn = 3 + i * 3, cn = pn + 1, im = pn + 2, s = (p.long || 1190.55) / Math.max(p.w, p.h); // p.long: 쪽 긴 변(pt). 없으면 A3, 장비조사표는 A4(841.89)
       var pw = (p.w * s).toFixed(2), ph = (p.h * s).toFixed(2);
       var content = 'q ' + pw + ' 0 0 ' + ph + ' 0 0 cm /Im0 Do Q\n';
       start(pn); push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pw + ' ' + ph + '] /Resources << /XObject << /Im0 ' + im + ' 0 R >> >> /Contents ' + cn + ' 0 R >>\nendobj\n');

@@ -1,7 +1,7 @@
 /* 데이터 모델: PC v12 결함표(17컬럼)와 1:1 대응. 순수 로직만 있고 DOM/DB 의존 없음. */
 (function (DM) {
   'use strict';
-  DM.VERSION = '18.33.0';
+  DM.VERSION = '18.38.0';
   DM.uid = function (p) { return (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
 
   // PC app.py COLUMNS / COL_WIDTHS 와 동일한 순서·이름
@@ -24,7 +24,8 @@
   DM.TYPE_VER = 2;
   DM.LOCATIONS = ['-', '천장'];
   DM.MEMBERS = ['슬래브', '큰보', '작은보', '드롭패널', '벽체', '기둥', '비구조요소'];
-  DM.MEMBERS_BY_LOC = { '천장': ['슬래브', '큰보', '작은보', '드롭패널', '비구조요소'], '-': ['벽체', '기둥', '비구조요소'] };
+  // 두 칸씩 줄: 천장 = 슬래브 비구조 / 큰보 작은보 / 드롭패널, - = 벽체 비구조 / 기둥 (2026-12-09 사용자)
+  DM.MEMBERS_BY_LOC = { '천장': ['슬래브', '비구조요소', '큰보', '작은보', '드롭패널'], '-': ['벽체', '비구조요소', '기둥'] };
   DM.NS_BY_LOC = { '천장': ['마감재', '+입력'], '-': ['조적벽체', '바닥', '벽체', '파라펫', '난간', '마감재', '이질접합부 이격', '+입력'] };
   DM.NONSTRUCT_SUBS = DM.NS_BY_LOC['-'];
   DM.PROGRESS = ['-', '신규', '보수', '재균열', '진행성', '삭제', '조사불가'];
@@ -39,7 +40,7 @@
     { label: '5순위', list: ['초기 타설불량'] },
   ];
   DM.CAUSES = DM.CAUSE_RANKS.reduce(function (a, r) { return a.concat(r.list); }, []);
-  var BASE_STRUCT = ['균열', '철근노출', '콘크리트', '누수흔적', '+입력'];
+  var BASE_STRUCT = ['균열', '누수흔적', '콘크리트', '철근노출', '+입력']; // 균열 누수흔적 / 콘크리트 철근노출 / 직접 입력 (2026-12-09 사용자, 천장·- 같음)
   var BASE_BY_NS = { '조적벽체': ['균열', '마감재', '누수흔적', '+입력'], '바닥': ['균열', '마감재', '물고임', '타일', '방수층 들뜸', '+입력'],
     '벽체': ['마감재', '타일', '+입력'], '파라펫': ['균열', '누수흔적', '+입력'], '마감재': ['마감재', '+입력'] };
   var FIXED_BASE = { '난간': '난간', '이질접합부 이격': '이질접합부 이격', '+입력': '+입력' }; // 기본 결함 화면 없음
@@ -51,6 +52,8 @@
     '타일': ['파손', '들뜸', '균열', '+입력'], '난간': ['부식', '파손', '+입력'] };
   DM.DEFECT_TYPES = ['균열', '철근노출', '콘크리트', '누수흔적', '마감재', '물고임', '타일', '방수층 들뜸', '난간', '이질접합부 이격', '+입력'];
   DM.optLabel = function (o) { return o === '+입력' ? '직접 입력' : o; };
+  // 특이결함 = 녹음이나 메모가 있는 결함 (체크박스 없음, 2026-12-09 사용자). d.memo 는 비고와 다른 현장 메모
+  DM.isSpecial = function (d) { return !!(d && (((d.audioIds || []).length) || String(d.memo || '').trim())); };
   DM.splitSub = function (s) { return String(s || '').split('|').filter(function (x) { return x && x !== '없음'; }); };
   DM.isNS = function (d) { return d.member === '비구조요소'; };
   DM.memberOptions = function (loc) { return DM.MEMBERS_BY_LOC[loc === '천장' ? '천장' : '-']; };

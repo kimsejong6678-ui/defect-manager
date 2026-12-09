@@ -109,20 +109,26 @@
       w.line('DEF_COVER', 1, q[0], q[2]); w.line('DEF_COVER', 1, q[1], q[3]);
     });
     // 결함 마킹: 점 + 지시선 + 번호 원 + 번호
-    S.defects.filter(function (d) { return d.floor === floor && typeof d.x === 'number' && typeof d.y === 'number'; }).forEach(function (d) {
+    // 범위 마킹을 먼저 써서 캐드에서도 점(채운 원)이 빗금 위에 그려지게 (18.36.3)
+    var rowsF = S.defects.filter(function (d) { return d.floor === floor && typeof d.x === 'number' && typeof d.y === 'number'; });
+    rowsF.filter(function (d) { return PC.hasArea(d); }).concat(rowsF.filter(function (d) { return !PC.hasArea(d); })).forEach(function (d) {
       var lg = DM.legendFor(d), hex = DM.markColor(d), col = aciOf(hex), L = lg.layer;
       w.layer(L, lg.aci);
       var px = d.x * W, py = d.y * H, off = PC.labelOff(d), cx = px + off.x * D, cy = py + off.y * D;
-      var dot = T.pt(px, py), ctr = T.pt(cx, cy);
-      w.disk(L, col, dot, T.len(DOT * D));
-      var len = Math.hypot(off.x, off.y), gap = len - LBR - DOT;
-      if (gap >= PC.GAP + 0.12) {
-        var ang = Math.atan2(off.y, off.x);
-        w.line(L, col, T.pt(px + Math.cos(ang) * DOT * D, py + Math.sin(ang) * DOT * D), T.pt(px + Math.cos(ang) * (DOT + gap) * D, py + Math.sin(ang) * (DOT + gap) * D));
+      var dot = T.pt(px, py), ctr = T.pt(cx, cy), len = Math.hypot(off.x, off.y), ang = Math.atan2(off.y, off.x), r0 = DOT;
+      if (PC.hasArea(d)) { // 범위 마킹: 구름선 + 빗금 (점 없음, 지시선은 범위 가장자리부터)
+        var ag = PC.areaGeom(d, W, H, D);
+        ag.cloud.forEach(function (q, k) { var q2 = ag.cloud[(k + 1) % ag.cloud.length]; w.line(L, col, T.pt(q.x, q.y), T.pt(q2.x, q2.y)); });
+        ag.hatch.forEach(function (s) { w.line(L, col, T.pt(s[0].x, s[0].y), T.pt(s[1].x, s[1].y)); });
+        r0 = ag.exit(ang, (len - LBR) * D) / D;
+      } else w.disk(L, col, dot, T.len(DOT * D));
+      var gap = len - LBR - r0;
+      if (gap >= (r0 !== DOT ? 0.05 : PC.GAP + 0.12)) {
+        w.line(L, col, T.pt(px + Math.cos(ang) * r0 * D, py + Math.sin(ang) * r0 * D), T.pt(px + Math.cos(ang) * (r0 + gap) * D, py + Math.sin(ang) * (r0 + gap) * D));
       }
       w.circle(L, col, ctr, T.len(LBR * D));
       w.text(L, col, ctr, T.len(0.4 * D), String(d.no), T.rot, 'mc');
-      csv.push([floor, '결함', d.no, n(dot.x), n(dot.y), [d.location && d.location !== '-' ? d.location : '', d.member, d.typeShape, d.width && d.width !== '-' ? '폭 ' + d.width : '', d.special ? '특이결함' : ''].filter(Boolean).join(' / ')]);
+      csv.push([floor, '결함', d.no, n(dot.x), n(dot.y), [d.location && d.location !== '-' ? d.location : '', d.member, d.typeShape, d.width && d.width !== '-' ? '폭 ' + d.width : '', DM.isSpecial(d) ? '특이결함' : ''].filter(Boolean).join(' / ')]);
     });
     return { text: w.done(), calibrated: T.calibrated };
   }

@@ -15,6 +15,126 @@
     });
     return mx + 1;
   }
+  // 표의 장비 칸: 프로젝트 장비 목록 순서로, 새 마킹 기본 장비(체크)이거나 어느 행에서든 쓴 장비만 (+ 목록에서 지워졌지만 행에 남은 약칭)
+  function equipCols() {
+    var conf = DM.equipConf(S.project).list, used = {};
+    S.equips.forEach(function (e) { (e.codes || []).forEach(function (c) { used[c] = 1; }); });
+    var cols = conf.filter(function (q) { return q.checked || used[q.code]; }).map(function (q) { return q.code; });
+    Object.keys(used).forEach(function (c) { if (cols.indexOf(c) < 0) cols.push(c); });
+    return cols;
+  }
+
+  /* ---------- 장비조사표 PDF (2026-12-09 사용자 견본 1: No | R·D·S … | 층 | 열번호 | 부재 | 비고) ----------
+     A4 가로, 층마다 제목(층 · 개소 · 장비별 횟수) + 표. 쪽이 넘치면 다음 쪽에 머리글을 다시 그리고 '(이어서)'.
+     캔버스에 200dpi 로 그려 JPG 쪽으로 묶는다(DM.planExport.makePdf). 글꼴은 기기 한글 글꼴(나눔고딕 → 맑은 고딕 → 기본) */
+  var FONT = "'NanumGothic','나눔고딕','Malgun Gothic','Noto Sans KR','Noto Sans CJK KR',sans-serif";
+  function reportPages(floors) {
+    var MM = 200 / 25.4, PW = Math.round(297 * MM), PH = Math.round(210 * MM), M = 12 * MM;
+    var cols = equipCols(), pages = [], cv, cx, y, pageNo = 0;
+    var wNo = 13 * MM, wEq = 27 * MM, wFl = 26 * MM, wGr = 40 * MM, wMem = 24 * MM;
+    var wRem = PW - 2 * M - wNo - wEq * cols.length - wFl - wGr - wMem;
+    if (wRem < 30 * MM) { wEq = Math.max(16 * MM, (PW - 2 * M - wNo - wFl - wGr - wMem - 30 * MM) / Math.max(1, cols.length)); wRem = PW - 2 * M - wNo - wEq * cols.length - wFl - wGr - wMem; }
+    var widths = [wNo].concat(cols.map(function () { return wEq; }), [wFl, wGr, wMem, wRem]);
+    var RH = 8 * MM, HH = 12 * MM;
+    function font(sz, b) { cx.font = (b ? 'bold ' : '') + Math.round(sz * MM) + 'px ' + FONT; }
+    function newPage() {
+      cv = document.createElement('canvas'); cv.width = PW; cv.height = PH; cx = cv.getContext('2d');
+      cx.fillStyle = '#fff'; cx.fillRect(0, 0, PW, PH); cx.textBaseline = 'middle'; pageNo++;
+      cx.fillStyle = '#000'; font(6, true); cx.textAlign = 'left'; cx.fillText('장비조사표', M, M + 3 * MM);
+      font(3.6); cx.fillStyle = '#000'; cx.fillText(S.project.name, M + 40 * MM, M + 3.4 * MM);
+      cx.textAlign = 'right'; cx.fillText(new Date().toLocaleDateString('ko-KR') + ' 출력', PW - M, M + 3.4 * MM);
+      cx.strokeStyle = '#000'; cx.lineWidth = 0.5 * MM; cx.beginPath(); cx.moveTo(M, M + 8 * MM); cx.lineTo(PW - M, M + 8 * MM); cx.stroke();
+      y = M + 13 * MM; pages.push(cv);
+    }
+    function cell(x, w, hgt, text, o) {
+      o = o || {};
+      if (o.bg) { cx.fillStyle = o.bg; cx.fillRect(x, y, w, hgt); }
+      cx.strokeStyle = '#000'; cx.lineWidth = 0.18 * MM; cx.strokeRect(x, y, w, hgt);
+      cx.fillStyle = o.color || '#000'; cx.textAlign = 'center';
+      var lines = String(text == null ? '' : text).split('\n');
+      lines.forEach(function (ln, i) {
+        if (i === 1) font(2.6); 
+        var s = ln, max = w - 2 * MM;
+        while (s.length > 1 && cx.measureText(s).width > max) s = s.slice(0, -1);
+        if (s !== ln) s = s.slice(0, -1) + '…';
+        cx.fillText(s, x + w / 2, y + hgt / 2 + (i - (lines.length - 1) / 2) * 4.2 * MM);
+      });
+    }
+    function head(title, cont) {
+      font(4.4, true); cx.fillStyle = '#000'; cx.textAlign = 'left';
+      cx.fillText(title + (cont ? ' (이어서)' : ''), M, y + 3 * MM); y += 7 * MM;
+      var x = M, names = ['No'].concat(cols.map(function (c) { return c + '\n' + nameOfEq(c); }), ['층', '열번호', '부재', '비고']);
+      names.forEach(function (n, i) {
+        font(3.4, true);
+        cell(x, widths[i], HH, n, { bg: '#D9D9D9' }); x += widths[i]; // 흑백 (2026-12-09 사용자)
+      });
+      y += HH;
+    }
+    newPage();
+    floors.forEach(function (f, fi) {
+      var rows = S.equips.filter(function (e) { return e.floor === f; });
+      if (!rows.length) return;
+      var cnt = cols.map(function (c) { return c + ' ' + rows.filter(function (e) { return (e.codes || []).indexOf(c) >= 0; }).length; }).join(' · ');
+      var title = f + '  —  ' + rows.length + '개소 · ' + cnt;
+      if (y + 7 * MM + HH + RH * 2 > PH - M) newPage();
+      else if (fi && y > M + 13 * MM) y += 6 * MM;
+      head(title, false);
+      rows.forEach(function (e) {
+        if (y + RH > PH - M - 6 * MM) { newPage(); head(title, true); }
+        var x = M, vals = [String(e.no)];
+        cols.forEach(function (c) { vals.push((e.codes || []).indexOf(c) < 0 ? '-' : ((e.nums || {})[c] || '미입력')); });
+        vals.push(e.floor || '', e.gridCol || '', e.member && e.member !== '-' ? e.member : '', e.remark || '');
+        vals.forEach(function (v, i) {
+          font(3.4, i === 0);
+          cell(x, widths[i], RH, v); x += widths[i];
+        });
+        y += RH;
+      });
+    });
+    pages.forEach(function (c, i) { var g = c.getContext('2d'); g.font = Math.round(3 * MM) + 'px ' + FONT; g.fillStyle = '#000'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText((i + 1) + ' / ' + pages.length, PW / 2, PH - M / 2); });
+    return pages;
+  }
+  function nameOfEq(c) { return nameOf(c); }
+  function buildReport(floors) {
+    var cvs = reportPages(floors);
+    return cvs.reduce(function (ch, c) {
+      return ch.then(function (arr) {
+        return new Promise(function (res) { c.toBlob(res, 'image/jpeg', 0.92); }).then(function (b) { return b.arrayBuffer(); })
+          .then(function (ab) { arr.push({ w: c.width, h: c.height, jpg: new Uint8Array(ab), long: 841.89 }); c.width = c.height = 0; return arr; });
+      });
+    }, Promise.resolve([])).then(function (pages) {
+      var one = floors.length === 1 ? '_' + DM.safeName(floors[0]) : '';
+      return { blob: DM.planExport.makePdf(pages), name: DM.safeName(S.project.name) + '_장비조사표' + one + '.pdf', mime: 'application/pdf', pages: pages.length };
+    });
+  }
+  function openReport() {
+    if (!S.project) return;
+    var cur = S.project.activeFloor, has = S.project.floors.filter(function (f) { return S.equips.some(function (e) { return e.floor === f; }); });
+    if (!has.length) { ui.toast('장비조사 행이 없습니다.'); return; }
+    var scope = has.indexOf(cur) >= 0 ? 'cur' : 'all', sh, busy = false, native = DM.fileOut.native();
+    var status = h('p', { class: 'sub exp-status', role: 'status' }, '');
+    function radio(val, title, desc) {
+      return h('label', { class: 'exp-opt' }, h('input', { type: 'radio', name: 'er-s', checked: scope === val, onchange: function () { scope = val; } }), h('span', null, h('b', null, title), h('span', { class: 'sub' }, desc)));
+    }
+    function run(action) {
+      if (busy) return; busy = true;
+      var floors = scope === 'cur' ? [cur] : has;
+      status.textContent = '만드는 중…';
+      buildReport(floors).then(function (out) {
+        return DM.fileOut[action](out, function (t) { status.textContent = t; }).then(function (msg) { status.textContent = (msg || '공유 창을 열었습니다.') + ' (' + out.pages + '쪽, ' + ui.fmtBytes(out.blob.size) + ')'; });
+      }).catch(function (e) { console.error(e); status.textContent = DM.describeError ? DM.describeError(e) : String(e && e.message || e); })
+        .then(function () { busy = false; });
+    }
+    var body = h('div', { class: 'exp-body' },
+      h('p', { class: 'sub' }, 'A4 가로 · 층마다 표 (No | ' + equipCols().join(' · ') + ' | 층 | 열번호 | 부재 | 비고). 흑백. 장비를 안 쓴 칸은 -, 번호를 안 적은 칸은 \'미입력\'.'),
+      h('div', { class: 'exp-group' }, h('b', null, '범위'),
+        has.indexOf(cur) >= 0 ? radio('cur', '지금 층만 (' + cur + ')', S.equips.filter(function (e) { return e.floor === cur; }).length + '개소') : null,
+        radio('all', '장비조사가 있는 모든 층 (' + has.length + '개)', has.join(', '))),
+      status);
+    sh = ui.sheet('장비조사표 PDF', body, [h('button', { class: 'btn', onclick: function () { sh.close(); } }, '닫기'),
+      h('button', { class: 'btn', onclick: function () { run('share'); } }, native ? '공유 (카톡·메일 등)' : '공유'),
+      h('button', { class: 'btn primary grow', onclick: function () { run('save'); } }, native ? '다운로드 폴더에 저장' : '저장 (다운로드)')]);
+  }
   function colorOf(e) { return e.color || DM.equipConf(S.project).color || DM.EQUIP_COLORS[0].hex; }
   function nameOf(code) {
     var q = DM.equipConf(S.project).list.find(function (x) { return x.code === code; });
@@ -41,6 +161,8 @@
       h('button', { class: 'btn', onclick: function () { DM.openFloorManager(); } }, '층 관리'),
       h('button', { class: 'btn primary', onclick: ui.guard(function () { return S.addEquip().then(function (e) { openEditor(e.id); }); }) }, '+ 행 추가'),
       h('button', { class: 'btn', onclick: openEquipList }, '장비 목록'),
+      h('button', { class: 'btn', onclick: openReport }, 'PDF 출력'),
+      DM.extraTools ? DM.extraTools.filter(function (x) { return x.where === 'esheet'; }).map(function (x) { return h('button', { class: 'btn', onclick: ui.guard(x.run) }, x.label); }) : null, // PC 판 전용 버튼
       h('button', { class: 'btn ghost', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '실행 취소'),
       h('button', { class: 'btn ghost', disabled: !S._redo.length, onclick: ui.guard(function () { return S.redo(); }) }, '다시 실행')));
     el.appendChild(h('div', { class: 'toolbar sub-bar' },
@@ -56,18 +178,24 @@
         h('p', { class: 'sub' }, '[+ 행 추가]로 입력하거나, 장비위치도에서 [마킹 추가]를 켜고 도면을 누르세요.')));
       return;
     }
-    var thead = h('tr', null, h('th', { class: 'stick' }, 'No'), h('th', null, '조사 항목'), h('th', { style: { minWidth: '140px' } }, '조사 번호'), h('th', null, '조사 장비'), h('th', null, '부재'), h('th', null, '열번호'), h('th', { style: { minWidth: '120px' } }, '비고'));
+    // 칸 순서 (2026-12-09 사용자 견본 1): No | 장비별 조사 번호(R·D·S … 맨 앞) | 층 | 열번호 | 부재 | 비고
+    // 장비 칸 = 프로젝트 장비 목록 순서로, 새 마킹 기본 장비(체크)이거나 어느 행에서든 쓴 장비만
+    var cols = equipCols();
+
+    var tint = { background: DM.equipConf(p).color + '22' };
+    var thead = h('tr', null, h('th', { class: 'stick' }, 'No'),
+      cols.map(function (c) { return h('th', { class: 'eq-col', style: tint, title: c + ' ' + nameOf(c) }, h('b', null, c), h('div', { class: 'eq-col-name' }, nameOf(c))); }),
+      h('th', null, '층'), h('th', null, '열번호'), h('th', null, '부재'), h('th', { style: { minWidth: '120px' } }, '비고'));
     var tbody = rows.map(function (e) {
       var pin = hasXY(e) ? h('span', { class: 'pin on', title: '위치도에 마킹됨' }, '●') : h('span', { class: 'pin off', title: '위치도에 위치 미지정' }, '미지정');
       return h('tr', { tabindex: 0, 'data-id': e.id, onclick: function () { openEditor(e.id); }, onkeydown: function (ev) { if (ev.key === 'Enter') openEditor(e.id); } },
         h('td', { class: 'stick' }, h('div', { class: 'nocell' }, h('b', { class: 'eq-no' }, String(e.no)), pin)),
-        h('td', null, DM.equipBadge(e)),
-        h('td', { class: 'eq-numcell' }, (e.codes || []).map(function (c) {
+        cols.map(function (c) {
+          if ((e.codes || []).indexOf(c) < 0) return h('td', { class: 'eq-numcell none' }, '-');
           var v = (e.nums || {})[c];
-          return h('div', null, h('b', null, c + e.no), ' ', v ? v : h('span', { class: 'warn' }, '미입력'));
-        })),
-        h('td', { class: 'sub' }, (e.codes || []).map(function (c) { return c + ' ' + nameOf(c); }).join(', ') || '(없음)'),
-        h('td', null, e.member && e.member !== '-' ? e.member : ''), h('td', null, e.gridCol || ''), h('td', null, e.remark || ''));
+          return h('td', { class: 'eq-numcell', title: c + e.no }, v ? v : h('span', { class: 'warn' }, '미입력'));
+        }),
+        h('td', null, e.floor || ''), h('td', null, e.gridCol || ''), h('td', null, e.member && e.member !== '-' ? e.member : ''), h('td', null, e.remark || ''));
     });
     el.appendChild(h('div', { class: 'table-wrap' }, h('table', { class: 'sheet-table' }, h('thead', null, thead), h('tbody', null, tbody))));
     focusRow(el);
@@ -194,5 +322,6 @@
 
   DM.registerTab({ id: 'esheet', label: '장비조사표', order: 5, render: render });
   DM.openEquipEditor = openEditor;
+  DM.equipReport = { pages: reportPages, build: buildReport, open: openReport, cols: equipCols };
   DM.openEquipList = openEquipList;
 })(window.DM = window.DM || {});

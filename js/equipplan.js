@@ -40,6 +40,10 @@
     return { ax: ax, ay: ay, ex: ex, ey: ay };
   }
 
+  // 지시선 시작점: 화살촉이 있으면 화살촉 밑동 조금 안쪽에서 시작 — 굵은 선 끝이 뾰족한 끝 밖으로 삐져나오지 않게 (18.36.4)
+  function lineStart(L, dx, dy) {
+    return Math.hypot(L.ex, L.ey) > ARROW_L * 1.2 ? { x: -dx * ARROW_L * 0.6, y: -dy * ARROW_L * 0.6 } : { x: 0, y: 0 };
+  }
   function svgEl(tag, attrs) { var n = document.createElementNS(NS, tag); Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); }); return n; }
   function buildMark(v, e, o, tip) {
     var sz = sizeOf(e), off = o || offOf(e, sz), c = colorOf(e), L = leader(sz, off), lb = labelsOf(e);
@@ -47,8 +51,8 @@
     var g = svgEl('g', { class: 'eq', 'data-id': e.id });
     g.style.transform = 'translate(' + (p.x * v.W) + 'px,' + (p.y * v.H) + 'px) scale(var(--eqS))';
     g.dataset.ox = off.x; g.dataset.oy = off.y;
-    g.appendChild(svgEl('polyline', { class: 'eq-ln', points: '0,0 ' + L.ex * K + ',' + L.ey * K + ' ' + L.ax * K + ',' + L.ay * K, stroke: c, 'stroke-width': LINE_W * K, fill: 'none', 'stroke-linejoin': 'round' }));
-    var ang = Math.atan2(-L.ey, -L.ex), dx = Math.cos(ang), dy = Math.sin(ang), px = -dy, py = dx;
+    var ang = Math.atan2(-L.ey, -L.ex), dx = Math.cos(ang), dy = Math.sin(ang), px = -dy, py = dx, s0 = lineStart(L, dx, dy);
+    g.appendChild(svgEl('polyline', { class: 'eq-ln', points: s0.x * K + ',' + s0.y * K + ' ' + L.ex * K + ',' + L.ey * K + ' ' + L.ax * K + ',' + L.ay * K, stroke: c, 'stroke-width': LINE_W * K, fill: 'none', 'stroke-linejoin': 'round' }));
     if (Math.hypot(L.ex, L.ey) > ARROW_L * 1.2) {
       g.appendChild(svgEl('polygon', { class: 'eq-ar', fill: c, points: [0, 0, (-dx * ARROW_L + px * ARROW_W) * K, (-dy * ARROW_L + py * ARROW_W) * K, (-dx * ARROW_L - px * ARROW_W) * K, (-dy * ARROW_L - py * ARROW_W) * K].join(' ') }));
     }
@@ -79,8 +83,8 @@
       ctx.save();
       ctx.translate(e.x * W, e.y * H); ctx.scale(u, u);
       ctx.strokeStyle = c; ctx.fillStyle = c; ctx.lineWidth = LINE_W; ctx.lineJoin = 'round';
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(L.ex, L.ey); ctx.lineTo(L.ax, L.ay); ctx.stroke();
-      var ang = Math.atan2(-L.ey, -L.ex), dx = Math.cos(ang), dy = Math.sin(ang), px = -dy, py = dx;
+      var ang = Math.atan2(-L.ey, -L.ex), dx = Math.cos(ang), dy = Math.sin(ang), px = -dy, py = dx, s0 = lineStart(L, dx, dy);
+      ctx.beginPath(); ctx.moveTo(s0.x, s0.y); ctx.lineTo(L.ex, L.ey); ctx.lineTo(L.ax, L.ay); ctx.stroke();
       if (Math.hypot(L.ex, L.ey) > ARROW_L * 1.2) {
         ctx.beginPath(); ctx.moveTo(0, 0);
         ctx.lineTo(-dx * ARROW_L + px * ARROW_W, -dy * ARROW_L + py * ARROW_W);
@@ -261,7 +265,7 @@
         imgId ? C.moreBtn('위치도 내보내기 (PDF · JPG · DXF)', function () { cancelAll(); DM.openPlanExport('equip'); }) : null,
         C.moreBtn(ids.own ? '도면 바꾸기' : imgId ? '장비용 도면 따로 불러오기' : '도면 불러오기 (PDF·이미지)', function () { C.pickPlanFile('equip'); }),
         C.moreBtn('층 관리', function () { cancelAll(); DM.openFloorManager(); }),
-        ids.own ? C.moreBtn('장비 도면 삭제', removePlan, true) : null],
+        ids.own ? C.moreBtn('장비 도면 삭제', removePlan, true) : null].concat(DM.extraTools && imgId ? DM.extraTools.filter(function (x) { return x.where === 'eplan'; }).map(function (x) { return C.moreBtn(x.label, function () { cancelAll(); ui.guard(x.run)(); }); }) : []), // PC 판 전용
       main: [
         h('button', { class: 'btn tb-equip', onclick: DM.openEquipList }, '장비 ' + (picked || '선택')),
         imgId ? h('button', { class: 'btn tb-undo', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '↶ 취소') : null,
@@ -278,7 +282,7 @@
     }
     var hint = pathMode ? '번호를 매길 순서대로 마킹들을 지나가게 선을 그으세요. 손을 떼면 1번부터 재정렬됩니다. (두 손가락: 확대 / 뒤로가기: 취소)'
       : placing ? '도면에서 ' + placing.label + ' 조사 위치를 누르세요. (뒤로가기: 취소)'
-      : addMode ? '조사 위치를 누르면 마킹이 추가됩니다 (선택한 장비: ' + conf.list.filter(function (q) { return q.checked; }).map(function (q) { return q.code; }).join('·') + '). 박스를 끌면 위치 조절.'
+      : addMode ? '조사 위치를 누르면 조사 장비를 골라(여러 개 가능) 마킹을 추가합니다. 박스를 끌면 위치 조절.'
         : '박스를 누르면 편집, 박스를 끌면 지시선 조절, 화살표 끝을 끌면 조사 위치 이동. ' + (ids.own ? '' : '(결함 위치도 도면 사용 중)');
     var band = C.modeBand(hint, placing || addMode || pathMode, function () { cancelAll(); render(el); });
 
@@ -424,14 +428,39 @@
         return;
       }
       if (addMode) {
-        var conf = DM.equipConf(S.project), codes = conf.list.filter(function (x) { return x.checked; }).map(function (x) { return x.code; });
-        if (!codes.length) { ui.toast('[장비 선택]에서 조사할 장비를 1개 이상 체크해 주세요.', 3500); return; }
-        // 번호는 저장 뒤 정해지므로, 배치 계산은 같은 줄 수·비슷한 글자 수의 임시 행으로 한다
-        var np = { x: r4(q.x), y: r4(q.y) }, tmp = { id: '_new', codes: codes, no: S.equips.length + 1 };
-        var nl = autoLayout(v, { e: tmp, tip: np });
-        np.bx = nl.off.x; np.by = nl.off.y; np.codes = codes;
-        ui.guard(function () { return S.addEquip(np, nl.others).then(function (row2) { ui.toast('No.' + row2.no + ' (' + DM.equipLabels(row2).join('·') + ') 추가 · 박스를 누르면 편집'); }); })();
+        // 찍을 때마다 장비 고르기 (2026-12-09 사용자: "누르면 > R S D 중 선택 (중복 가능)", 등록해 둔 장비에서만)
+        pickCodes(function (codes) {
+          // 번호는 저장 뒤 정해지므로, 배치 계산은 같은 줄 수·비슷한 글자 수의 임시 행으로 한다
+          var np = { x: r4(q.x), y: r4(q.y) }, tmp = { id: '_new', codes: codes, no: S.equips.length + 1 };
+          var nl = autoLayout(v, { e: tmp, tip: np });
+          np.bx = nl.off.x; np.by = nl.off.y; np.codes = codes;
+          ui.guard(function () { return S.addEquip(np, nl.others).then(function (row2) { ui.toast('No.' + row2.no + ' (' + DM.equipLabels(row2).join('·') + ') 추가 · 박스를 누르면 편집'); }); })();
+        });
       }
+    }
+    /* 장비 고르기 창: 등록된 장비(장비 목록) 버튼, 여러 개 켜기. 처음엔 바로 전에 고른 것(없으면 목록의 기본 체크)이 켜져 있다.
+       [확인] → 그 장비로 마킹, [닫기] → 마킹 안 함 */
+    function pickCodes(done) {
+      var conf = DM.equipConf(S.project), list = conf.list;
+      if (!list.length) { ui.toast('[장비 목록]에 장비를 먼저 등록해 주세요.', 3500); return; }
+      var on = (pickCodes.last || list.filter(function (x) { return x.checked; }).map(function (x) { return x.code; }))
+        .filter(function (c) { return list.some(function (x) { return x.code === c; }); });
+      var grid = h('div', { class: 'qk-grid two' }), sh, ok;
+      function paint() {
+        grid.textContent = '';
+        list.forEach(function (x) {
+          var sel = on.indexOf(x.code) >= 0;
+          grid.appendChild(h('button', { type: 'button', class: 'btn qk-opt' + (sel ? ' on' : ''), 'aria-pressed': sel ? 'true' : 'false', onclick: function () {
+            on = sel ? on.filter(function (c) { return c !== x.code; }) : list.map(function (y) { return y.code; }).filter(function (c) { return c === x.code || on.indexOf(c) >= 0; });
+            paint();
+          } }, h('b', null, x.code), ' ' + x.name));
+        });
+        if (ok) { ok.disabled = !on.length; ok.textContent = on.length ? on.join(' · ') + ' 로 마킹' : '장비를 1개 이상 고르세요'; }
+      }
+      ok = h('button', { class: 'btn primary grow', onclick: function () { if (!on.length) return; pickCodes.last = on.slice(); sh.close(); done(on.slice()); } }, '');
+      sh = ui.sheet('조사 장비 고르기', h('div', { class: 'qk' }, h('p', { class: 'sub' }, '이 자리에서 조사한 장비를 모두 누르세요 (여러 개 가능)'), grid),
+        [h('button', { class: 'btn', onclick: function () { sh.close(); } }, '닫기'), ok]);
+      paint();
     }
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
