@@ -141,7 +141,8 @@
     var body = h('div', { class: 'form' }, sum, prog,
       h('div', { class: 'toolbar' },
         h('button', { class: 'btn', type: 'button', onclick: function () { pages.reverse(); build(); } }, '순서 뒤집기'),
-        h('button', { class: 'btn', type: 'button', onclick: function () { var all = pages.every(function (p) { return p.on; }); pages.forEach(function (p) { p.on = !all; }); build(); } }, '모두 선택/해제')),
+        h('button', { class: 'btn', type: 'button', onclick: function () { pages.forEach(function (p) { p.on = true; }); build(); } }, '모두 선택'),
+        h('button', { class: 'btn', type: 'button', onclick: function () { pages.forEach(function (p) { p.on = false; }); build(); } }, '모두 해제')),
       list);
     s = ui.sheet(file.name + ' — 층별 도면', body, [
       h('button', { class: 'btn primary grow', onclick: ui.guard(function () {
@@ -187,7 +188,7 @@
       return S.importFloorPlans(entries, src).then(function () { return S.mergeLegend([].concat.apply([], entries.map(function (e) { return e.rec.legend || []; }))); });
     }).then(function (nl) {
       stop();
-      ui.toast(entries.length + '개 층 도면을 가져왔습니다.' + (nl ? ' 범례 ' + nl + '개 인식.' : '') + ' 층 순서는 [층 관리]에서 바꿀 수 있습니다.', 4500);
+      ui.toast(entries.length + '개 층 도면을 가져왔습니다.' + (nl ? ' 범례 ' + nl + '개 인식.' : '') + ' 층은 높이 순(위층 먼저)으로 놓았습니다. 순서는 [층 관리]에서 바꿀 수 있습니다.', 4500);
     }, function (e) { stop(); throw e; });
   }
 
@@ -221,6 +222,11 @@
     build();
     s = ui.sheet('층 관리', h('div', { class: 'form' },
       h('p', { class: 'sub' }, '층 순서는 장비조사 번호(건물 전체로 이어 매길 때)의 순서가 됩니다. 층 이름·순서를 바꾸거나 층을 지우면 실행 취소 기록은 초기화됩니다.'),
+      h('div', { class: 'toolbar' }, h('button', { class: 'btn', onclick: ui.guard(function () { // 18.40.0
+        var fl = S.project.floors, sorted = DM.floorsTopDown(fl);
+        if (sorted.join('\n') === fl.join('\n')) { ui.toast('이미 높이 순입니다.'); return; }
+        return S.setFloorOrder(sorted).then(function () { build(); ui.toast('층을 높이 순(위층 먼저, 상부는 그 층 바로 위)으로 정렬했습니다.'); });
+      }) }, '높이 순 정렬 (위층 먼저)')),
       list), [
       h('button', { class: 'btn', onclick: ui.guard(function () { return ui.prompt('층 추가', '', '예: 지상 3층 상부').then(function (n) { if (n != null) return S.addFloor(n.replace(/\s+/g, ' ')).then(build); }); }) }, '+ 층 추가'),
       h('button', { class: 'btn primary grow', onclick: function () { s.close(); pickBulkPdf(); } }, 'PDF로 여러 층 불러오기')]);

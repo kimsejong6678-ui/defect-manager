@@ -6,7 +6,7 @@
          캐드에서 ALIGN(정렬) 명령으로 두 점을 맞추면 된다. (18.32.0 전: 도곽 긴 변 = 420)
      어느 쪽이든 도곽 사각형을 DM_FRAME 층에 함께 넣어 맞추기 쉽게 한다.
    - 형식: DXF R12(AC1009) 글자 파일. 한글은 \U+XXXX 로 넣고, 글꼴은 맑은 고딕(malgun.ttf) 글자 스타일 DM_KOR.
-   - 층(레이어): 결함 범례별(DEF_CRACK 등, PC 위치도와 같은 이름) · DEF_COVER(덮개) · DM_FRAME(도곽). 전경 화살표는 넣지 않는다(18.33.0)
+   - 층(레이어): 결함 범례별(DEF_CRACK 등, PC 위치도와 같은 이름) · DM_FRAME(도곽). 덮개(DEF_COVER)는 '덮개위치도' DXF 로 따로(18.40.0). 전경 화살표는 넣지 않는다(18.33.0)
    - 결과: ZIP = 층마다 DXF + 마킹좌표.csv(번호·X·Y·내용) */
 (function (DM) {
   'use strict';
@@ -97,33 +97,39 @@
   }
 
   /* ---------- 한 층 ---------- */
-  function floorDxf(floor, rec, csv, cad) {
+  // covers: true = 덮개위치도(덮개만), 아니면 결함 마킹만 (18.40.0 부터 덮개는 따로)
+  function floorDxf(floor, rec, csv, cad, covers) {
     var p = S.project, plan = (p.plans || {})[floor] || {}, PC = DM.planCore;
     var W = rec.w, H = rec.h, fr = rec.frame || null, D = PC.markD({ W: W, H: H, frame: fr });
     var T = transform(W, H, fr, cad, mmPerPx(rec)), w = Writer(), LBR = PC.LB_RAD, DOT = PC.DOT_RAD;
     drawFrame(w, T, fr, W, H);
-    // 덮개
-    (plan.covers || []).forEach(function (cv) {
-      var q = [[cv.x, cv.y], [cv.x + cv.w, cv.y], [cv.x + cv.w, cv.y + cv.h], [cv.x, cv.y + cv.h]].map(function (k) { return T.pt(k[0] * W, k[1] * H); });
-      for (var k = 0; k < 4; k++) w.line('DEF_COVER', 1, q[k], q[(k + 1) % 4]);
-      w.line('DEF_COVER', 1, q[0], q[2]); w.line('DEF_COVER', 1, q[1], q[3]);
-    });
+    if (covers) {
+      (plan.covers || []).forEach(function (cv, i) {
+        var q = [[cv.x, cv.y], [cv.x + cv.w, cv.y], [cv.x + cv.w, cv.y + cv.h], [cv.x, cv.y + cv.h]].map(function (k) { return T.pt(k[0] * W, k[1] * H); });
+        for (var k = 0; k < 4; k++) w.line('DEF_COVER', 1, q[k], q[(k + 1) % 4]);
+        w.line('DEF_COVER', 1, q[0], q[2]); w.line('DEF_COVER', 1, q[1], q[3]);
+        var c = T.pt((cv.x + cv.w / 2) * W, (cv.y + cv.h / 2) * H);
+        csv.push([floor, '덮개', i + 1, n(c.x), n(c.y), '']);
+      });
+      return { text: w.done(), calibrated: T.calibrated };
+    }
     // 결함 마킹: 점 + 지시선 + 번호 원 + 번호
     // 범위 마킹을 먼저 써서 캐드에서도 점(채운 원)이 빗금 위에 그려지게 (18.36.3)
     var rowsF = S.defects.filter(function (d) { return d.floor === floor && typeof d.x === 'number' && typeof d.y === 'number'; });
-    rowsF.filter(function (d) { return PC.hasArea(d); }).concat(rowsF.filter(function (d) { return !PC.hasArea(d); })).forEach(function (d) {
+    var TIE = PC.ties(rowsF); // 같은 자리 마킹: 점 하나 + 맞붙은 번호 원 (plan.js ties)
+    PC.areaFirst(rowsF).forEach(function (d) {
       var lg = DM.legendFor(d), hex = DM.markColor(d), col = aciOf(hex), L = lg.layer;
       w.layer(L, lg.aci);
-      var px = d.x * W, py = d.y * H, off = PC.labelOff(d), cx = px + off.x * D, cy = py + off.y * D;
-      var dot = T.pt(px, py), ctr = T.pt(cx, cy), len = Math.hypot(off.x, off.y), ang = Math.atan2(off.y, off.x), r0 = DOT;
-      if (PC.hasArea(d)) { // 범위 마킹: 구름선 + 빗금 (점 없음, 지시선은 범위 가장자리부터)
+      var tie = TIE[d.id], px = d.x * W, py = d.y * H, off = tie ? tie.off : PC.labelOff(d), cx = px + off.x * D, cy = py + off.y * D;
+      var dot = T.pt(px, py), ctr = T.pt(cx, cy), len = Math.hypot(off.x, off.y), ang = Math.atan2(off.y, off.x), r0 = DOT, near = false;
+      if (PC.hasShape(d)) { // 범위 마킹: 구름선 + 빗금 · 선 마킹: 꺾은선 (점 없음, 지시선은 가장자리·선부터)
         var ag = PC.areaGeom(d, W, H, D);
-        ag.cloud.forEach(function (q, k) { var q2 = ag.cloud[(k + 1) % ag.cloud.length]; w.line(L, col, T.pt(q.x, q.y), T.pt(q2.x, q2.y)); });
+        ag.cloud.forEach(function (q, k) { if (ag.line && k === ag.cloud.length - 1) return; var q2 = ag.cloud[(k + 1) % ag.cloud.length]; w.line(L, col, T.pt(q.x, q.y), T.pt(q2.x, q2.y)); });
         ag.hatch.forEach(function (s) { w.line(L, col, T.pt(s[0].x, s[0].y), T.pt(s[1].x, s[1].y)); });
-        r0 = ag.exit(ang, (len - LBR) * D) / D;
-      } else w.disk(L, col, dot, T.len(DOT * D));
+        r0 = ag.exit(ang, (len - LBR) * D) / D; near = PC.shapeNear(ag, cx, cy, D);
+      } else if (!tie || tie.base === d) w.disk(L, col, dot, T.len(DOT * D));
       var gap = len - LBR - r0;
-      if (gap >= (r0 !== DOT ? 0.05 : PC.GAP + 0.12)) {
+      if (!(tie && tie.slot) && (PC.hasShape(d) ? gap >= 0.05 && !near : gap >= PC.GAP + 0.12)) {
         w.line(L, col, T.pt(px + Math.cos(ang) * r0 * D, py + Math.sin(ang) * r0 * D), T.pt(px + Math.cos(ang) * (r0 + gap) * D, py + Math.sin(ang) * (r0 + gap) * D));
       }
       w.circle(L, col, ctr, T.len(LBR * D));
@@ -176,7 +182,7 @@
      기준점(plans[층].cad)은 결함위치도 도면에서 지정한다. 장비위치도가 따로 불러온 도면이면 그림 크기가 결함 도면과 같을 때만
      같은 도면으로 보고 기준점을 쓰고, 다르면 도곽 기준으로 낸다. */
   function build(floors, prog, kind) {
-    var eq = kind === 'equip', title = eq ? '장비위치도' : '결함위치도';
+    var eq = kind === 'equip', cov = kind === 'cover', title = eq ? '장비위치도' : cov ? '덮개위치도' : '결함위치도';
     var base = safe(S.project.name) + '_' + title + '_DXF', w = DM.zip.writer(), csv = [], cal = [], uncal = [];
     return floors.reduce(function (pr, f, i) {
       var pl = (S.project.plans || {})[f] || {}, cad = pl.cad || null;
@@ -193,7 +199,7 @@
         var rec = r && r[0], baseRec = r && r[1];
         if (!rec || !rec.w) return;
         if (eq && pl.equip && cad && !(baseRec && baseRec.w === rec.w && baseRec.h === rec.h)) cad = null; // 다른 도면 → 기준점 안 씀
-        var out = eq ? equipFloorDxf(f, rec, csv, cad) : floorDxf(f, rec, csv, cad);
+        var out = eq ? equipFloorDxf(f, rec, csv, cad) : floorDxf(f, rec, csv, cad, cov);
         (out.calibrated ? cal : uncal).push(f);
         w.add(base + '/' + String(i + 1).padStart(2, '0') + '_' + safe(f) + '.dxf', out.text);
       });
@@ -209,7 +215,8 @@
         '   ALIGN(정렬) 명령으로 DM_FRAME 층의 도곽 모서리 두 점을 원본 도면의 안쪽 굵은 도곽 모서리에 맞추고 "축척 맞춤 = 예" 를 고르세요.',
         '   (점이 빈 원으로 보이면 캐드에서 FILL 을 켜고(FILLMODE 1) REGEN 하세요.)',
         eq ? '4. 층(레이어): EQ_MARK 장비 마킹(화살표·지시선·박스·글자), DM_FRAME 도곽(맞춘 뒤 지워도 됨). 기준점은 결함위치도에서 지정한 것을 씁니다(장비 도면이 따로면 그림 크기가 같을 때만).'
-          : '4. 층(레이어): DEF_CRACK 등 결함 범례별, DEF_COVER 덮개, DM_FRAME 도곽(맞춘 뒤 지워도 됨). 전경 표시는 들어가지 않습니다.',
+          : cov ? '4. 층(레이어): DEF_COVER 덮개(사각형 + X), DM_FRAME 도곽(맞춘 뒤 지워도 됨). 결함 마킹은 결함위치도 DXF 에 있습니다.'
+          : '4. 층(레이어): DEF_CRACK 등 결함 범례별, DM_FRAME 도곽(맞춘 뒤 지워도 됨). 덮개는 덮개위치도 DXF 로 따로 나갑니다. 전경 표시는 들어가지 않습니다.',
         '5. 한글 글자는 맑은 고딕(malgun.ttf) 스타일 DM_KOR 입니다.',
         '6. 마킹좌표.csv: 마킹 점의 X, Y 좌표 목록(엑셀로 열림).',
       ].join('\r\n'));

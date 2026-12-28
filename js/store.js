@@ -104,6 +104,9 @@
       S.defects.forEach(function (d) { var old = d.typeShape; DM.refreshType(d); if (d.typeShape !== old && rn.changed.indexOf(d) < 0) rn.changed.push(d); }); // 유형 문구 규칙 변경 반영 (예: 보수완료)
       if (rn.changed.length) S._write(function () { return DM.db.putMany('defects', rn.changed); }).catch(keepGoing);
       S.equips = r[2].sort(function (a, b) { return (a.seq || 0) - (b.seq || 0); });
+      // 장비 박스 번호(코드별, 18.41.0)를 지금 규칙으로 계산해 둔다 (바뀐 행만 저장)
+      var re = DM.renumberEquips(S.equips, S.project.floors, !!S.project.settings.equipPerFloor); S.equips = re.list;
+      if (re.changed.length) S._write(function () { return DM.db.putMany('equips', re.changed); }).catch(keepGoing);
       return DM.db.setMeta('lastProjectId', id);
     }).then(function () { S.emit(); });
   };
@@ -201,12 +204,14 @@
       var empty = p.floors.filter(function (f) { var u = S.floorUsage(f); return names.indexOf(f) < 0 && !u.defects && !u.equips && !u.plan && !u.equipPlan; });
       if (empty.length === p.floors.length) { p.floors = []; if (p.plans) empty.forEach(function (f) { delete p.plans[f]; }); }
       p.plans = p.plans || {};
+      var added = entries.some(function (en) { return p.floors.indexOf(en.name) < 0; });
       entries.forEach(function (en) {
         if (p.floors.indexOf(en.name) < 0) p.floors.push(en.name);
         var e = p.plans[en.name] = p.plans[en.name] || {};
         e.base = en.rec.id;
         if (srcId) { e.baseSrc = srcId; e.baseSrcInfo = { id: srcId, name: src.name, bytes: src.bytes }; } else { delete e.baseSrc; delete e.baseSrcInfo; }
       });
+      if (added) p.floors = DM.floorsTopDown(p.floors); // 새 층이 생기면 높이 순(위층 먼저, 상부는 그 층 바로 위) — 18.40.0. 캐드 도면 순서는 상관없음
       if (p.floors.indexOf(p.activeFloor) < 0) p.activeFloor = entries[0].name;
       return floorChanged([], []);
     });
@@ -243,7 +248,7 @@
   // 층 도면에 붙은 값(덮개 covers · 전경 views · DXF 기준점 cad)도 실행 취소 스냅샷에 넣는다
   function planAll(key) { var o = {}, pl = S.project.plans || {}; Object.keys(pl).forEach(function (f) { var v = pl[f] && pl[f][key]; if (v && (!Array.isArray(v) || v.length)) o[f] = v; }); return o; }
   function coversAll() { return planAll('covers'); }
-  S._snap = function () { return JSON.stringify({ t: Date.now(), d: S.defects, e: S.equips, c: coversAll(), v: planAll('views'), k: planAll('cad'), split: !!S.project.settings.splitByLocation, eqf: !!S.project.settings.equipPerFloor }); };
+  S._snap = function (conf) { var q = conf ? DM.equipConf(S.project) : null; return JSON.stringify({ q: q ? { list: q.list, steelCode: q.steelCode } : undefined, t: Date.now(), d: S.defects, e: S.equips, c: coversAll(), v: planAll('views'), k: planAll('cad'), r: planAll('rails'), f: planAll('deforms'), w: planAll('walls'), split: !!S.project.settings.splitByLocation, eqf: !!S.project.settings.equipPerFloor }); };
   S.pushSnapshot = function (opt) { if (opt && opt.remote) return; S._undo.push(S._snap()); if (S._undo.length > 30) S._undo.shift(); S._redo = []; };
   // 스냅샷 행 목록에 그 뒤의 원격 변경을 얹는다
   function keepRemote(snapRows, t) {
@@ -276,7 +281,7 @@
       Object.keys(s.c).forEach(function (f) { (proj.plans[f] = proj.plans[f] || {}).covers = s.c[f]; });
       splitChanged = true;
     }
-    [['v', 'views'], ['k', 'cad']].forEach(function (kk) { // 전경·DXF 기준점 (18.26.0 이전 스냅샷에는 없음 → 그대로)
+    [['v', 'views'], ['k', 'cad'], ['r', 'rails'], ['f', 'deforms'], ['w', 'walls']].forEach(function (kk) { // 전경·DXF 기준점 (18.26.0 이전 스냅샷에는 없음 → 그대로), 난간·변형·조적벽 (2026-12-28: 빠져 있어 취소가 안 들었음)
       var sv = s[kk[0]];
       if (!sv || JSON.stringify(sv) === JSON.stringify(planAll(kk[1]))) return;
       proj.plans = proj.plans || {};
@@ -284,14 +289,16 @@
       Object.keys(sv).forEach(function (f) { (proj.plans[f] = proj.plans[f] || {})[kk[1]] = sv[f]; });
       splitChanged = true;
     });
+    if (s.q) { var qc = DM.equipConf(proj); qc.list = s.q.list; if (s.q.steelCode) qc.steelCode = s.q.steelCode; else delete qc.steelCode; splitChanged = true; } // 장비 목록 저장을 되돌림
     if (splitChanged) proj.updatedAt = Date.now();
     S.emit();
     return S._write(function () {
       return (splitChanged ? DM.db.put('projects', proj) : Promise.resolve()).then(function () { return DM.db.replaceMany(pid, sets); });
     }).catch(keepGoing);
   };
-  S.undo = function () { if (!S._undo.length) return Promise.resolve(); S._redo.push(S._snap()); return S._restore(S._undo.pop()); };
-  S.redo = function () { if (!S._redo.length) return Promise.resolve(); S._undo.push(S._snap()); return S._restore(S._redo.pop()); };
+  function step(from, to) { if (!from.length) return Promise.resolve(); var s = from.pop(); to.push(S._snap(!!JSON.parse(s).q)); return S._restore(s); }
+  S.undo = function () { return step(S._undo, S._redo); };
+  S.redo = function () { return step(S._redo, S._undo); };
 
   S._commit = function (touched) { // 번호 재정렬 후 바뀐 행만 저장
     var r = DM.renumber(S.defects, !!S.project.settings.splitByLocation);
@@ -349,7 +356,7 @@
     if (opt && opt.remote) S.markRemote([id]);
     var floorChanged = patch.floor != null && patch.floor !== d.floor;
     // 다른 층으로 옮기면 이전 층 도면 기준 좌표는 의미가 없으므로 '위치 미지정'으로 (새 좌표를 함께 준 경우 제외)
-    if (floorChanged && (!('x' in patch) || (patch.x === d.x && patch.y === d.y))) { patch = Object.assign({}, patch, { x: null, y: null, lox: null, loy: null, loManual: false, area: null }); }
+    if (floorChanged && (!('x' in patch) || (patch.x === d.x && patch.y === d.y))) { patch = Object.assign({}, patch, { x: null, y: null, lox: null, loy: null, loManual: false, area: null, line: null, tie: false }); }
     Object.assign(d, patch); DM.refreshType(d); d.updatedAt = Date.now();
     if (floorChanged) d.seq = 1e9; // 옮겨간 층의 맨 아래에 붙인다
     return S._commit([d]);
@@ -410,6 +417,33 @@
     if (list && list.length) e.views = list; else delete e.views;
     return S.saveProject();
   };
+  // 난간 높이 마킹: project.plans[층].rails = [{ id, x, y, h(mm), photoId }] (2026-12-21, rails.js). 결함 번호와 따로, 실행 취소 가능
+  S.setRails = function (floor, list) {
+    var p = S.project;
+    S.pushSnapshot();
+    p.plans = p.plans || {};
+    var e = p.plans[floor] = p.plans[floor] || {};
+    if (list && list.length) e.rails = list; else delete e.rails;
+    return S.saveProject();
+  };
+  // 변형 및 기울기 마킹 (deform.js, 2026-12-21): 결함위치도 도면 위에 따로
+  S.setDeforms = function (floor, list) {
+    var p = S.project;
+    S.pushSnapshot();
+    p.plans = p.plans || {};
+    var e = p.plans[floor] = p.plans[floor] || {};
+    if (list && list.length) e.deforms = list; else delete e.deforms;
+    return S.saveProject();
+  };
+  // 조적벽(채움벽·허리벽) 선 마킹 (deform.js, 2026-12-21): project.plans[층].walls = [{ id, x1, y1, x2, y2, wk, code, t, H, st, … }]
+  S.setWalls = function (floor, list) {
+    var p = S.project;
+    S.pushSnapshot();
+    p.plans = p.plans || {};
+    var e = p.plans[floor] = p.plans[floor] || {};
+    if (list && list.length) e.walls = list; else delete e.walls;
+    return S.saveProject();
+  };
   // DXF 기준점: project.plans[층].cad = { p1:{x,y}(도면 0~1), c1:{x,y}(캐드 좌표), p2, c2 } (null 이면 지움)
   S.setPlanCad = function (floor, cad) {
     var p = S.project;
@@ -441,7 +475,7 @@
   S.setVisibleColumns = function (keys) { S.project.settings.visibleColumns = keys; return S.saveProject(); };
 
   /* ---- 장비조사 행 ----
-     결함 행과 같은 원칙: 번호는 행 순서(seq)로만 매긴다(DM.renumberEquips) → 장비조사표 No = 위치도 박스 번호. */
+     결함 행과 같은 원칙: 행 No 는 행 순서(seq)로만 매긴다(DM.renumberEquips). 박스 번호(R3·D2)는 같은 순서로 약칭마다 따로 센다(18.41.0). */
   S._commitE = function (touched) {
     var r = DM.renumberEquips(S.equips, S.project.floors, !!S.project.settings.equipPerFloor);
     S.equips = r.list;
@@ -450,11 +484,17 @@
     S.emit();
     return S._write(function () { return DM.db.putMany('equips', set); }).catch(keepGoing);
   };
+  // 철근콘크리트 마킹은 값을 적으면 도면 글자 줄 수가 바뀜 → 박스가 화살표 끝을 덮지 않게 높이를 맞춘다
+  function putEquip(x, patch) {
+    var P = DM.equipPlan, h0 = x.rc && patch.rc && P && typeof x.by === 'number' && !('by' in patch) ? P.sizeOf(x).h : 0;
+    Object.assign(x, patch);
+    if (h0) x.by = P.keepGap({ x: x.bx, y: x.by }, h0, P.sizeOf(x).h).y;
+  }
   function patchEquips(list) {
     var now = Date.now(), out = [];
     (list || []).forEach(function (u) {
       var x = S.equips.find(function (r) { return r.id === u.id; });
-      if (x) { Object.assign(x, u.patch); x.updatedAt = now; out.push(x); }
+      if (x) { putEquip(x, u.patch); x.updatedAt = now; out.push(x); }
     });
     return out;
   }
@@ -482,14 +522,15 @@
     S.pushSnapshot();
     var floorChanged = patch.floor != null && patch.floor !== e.floor;
     if (floorChanged && !('x' in patch)) patch = Object.assign({}, patch, { x: null, y: null, bx: null, by: null, boxManual: false }); // 다른 층 도면에서는 위치 미지정
-    Object.assign(e, patch); e.updatedAt = Date.now();
+    putEquip(e, patch); e.updatedAt = Date.now();
     if (floorChanged) e.seq = 1e9; // 옮겨간 층의 맨 뒤
     return S._commitE([e]);
   };
   S.removeEquips = function (ids) {
     S.pushSnapshot();
+    var fix = patchEquips(DM.rebar ? DM.rebar.handOver(ids) : []); // 철근콘크리트 묶음: 함께 쓰던 값을 남은 마킹으로
     S.equips = S.equips.filter(function (e) { return ids.indexOf(e.id) < 0; });
-    var p = S._commitE([]);
+    var p = S._commitE(fix);
     return S._write(function () { return DM.db.delMany('equips', ids); }).catch(keepGoing).then(function () { return p; });
   };
   // 한 층의 장비 행 순서를 ids 순서로 (경로 재정렬). ids 에 없는 행은 기존 순서대로 뒤에. 실행 취소 한 번.
@@ -506,6 +547,34 @@
   };
   // 장비 목록(약칭·이름·기본 체크)과 새 마킹 기본 색. 행에 이미 들어간 약칭은 목록에서 지워도 그대로 남는다.
   S.setEquipConf = function (patch) { Object.assign(DM.equipConf(S.project), patch); return S.saveProject(); };
+  /* [장비 목록] 저장. ren = { 옛 약칭: 새 약칭 } 이면 이미 찍은 마킹의 약칭·조사 번호·박스 번호도 함께 바꾼다(서로 맞바꾸기 가능).
+     목록과 행을 한 번에 저장하고 실행 취소 한 번으로 함께 되돌린다. */
+  S.saveEquipList = function (list, ren) {
+    var conf = DM.equipConf(S.project), sc = DM.steelCode(), now = Date.now(), hit = [];
+    ren = ren || {};
+    function to(c) { return Object.prototype.hasOwnProperty.call(ren, c) ? ren[c] : c; }
+    function keys(o) { var r = {}; Object.keys(o).forEach(function (c) { r[to(c)] = o[c]; }); return r; }
+    if (S._undo.push(S._snap(true)) > 30) S._undo.shift();
+    S._redo = [];
+    conf.list = list;
+    sc = to(sc);
+    if (!list.some(function (q) { return q.code === sc; }) && list.some(function (q) { return q.code === 'D'; })) sc = 'D';
+    if (sc === 'D') delete conf.steelCode; else conf.steelCode = sc;
+    if (S.eqPick) S.eqPick = S.eqPick.map(to);
+    S.equips.forEach(function (e) {
+      if (!(e.codes || []).some(function (c) { return to(c) !== c; })) return;
+      e.codes = e.codes.map(to);
+      if (e.nums) e.nums = keys(e.nums);
+      if (e.labelNo) e.labelNo = keys(e.labelNo);
+      e.updatedAt = now; hit.push(e);
+    });
+    S.equips = DM.renumberEquips(S.equips, S.project.floors, !!S.project.settings.equipPerFloor).list;
+    S.project.updatedAt = now;
+    S.emit();
+    var proj = S.project;
+    return S._write(function () { return (hit.length ? DM.db.replaceMany(proj.id, { equips: S.equips }) : Promise.resolve()).then(function () { return DM.db.put('projects', proj); }); })
+      .catch(keepGoing).then(function () { return hit.length; });
+  };
 
   // 사진 등록: slot 'new'(현재 사진, 기본) 또는 'old'(이전 사진) 칸 하나만 바꾼다.
   // 이전 사진은 전회차 조사 확인용이라 현재 사진을 새로 찍어도 절대 밀려나지 않는다 (v18.9.0 부터. v17 의 '밀어내기' 폐지)
@@ -519,6 +588,20 @@
       var patch = {}; patch[key] = imgId; // 사진번호·파일명은 번호 정리(DM.renumber)가 자동으로 매긴다
       return S.updateDefect(id, patch, opt);
     }).then(function () { return S.defects.find(function (x) { return x.id === id; }); });
+  };
+
+  // 단면 규격(D) 부위별 측정 사진: i = 치수 칸 순서(0~3). 바로 저장(실행 취소 가능)
+  S.attachEquipPhoto = function (id, file, i) {
+    return DM.photos.prepare(file, S.project.id, 'photo').then(function (rec) {
+      return S._write(function () { return DM.db.put('images', rec); }).then(function () {
+        var e = S.equips.find(function (x) { return x.id === id; });
+        if (!e) throw new Error('장비조사 행을 찾을 수 없습니다.');
+        var st = JSON.parse(JSON.stringify(e.steel || {})), ph = st.photos || [];
+        while (ph.length < i) ph.push(null);
+        ph[i] = rec.id; st.photos = ph;
+        return S.updateEquip(id, { steel: st }).then(function () { return rec.id; });
+      });
+    });
   };
 
   // 어디에서도 참조되지 않는 이미지 정리 (실행 취소 기록도 함께 비운다)

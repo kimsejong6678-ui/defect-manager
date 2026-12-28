@@ -17,9 +17,10 @@
   // 도곽 긴 변 769.6pt → 글자 = 도곽 긴 변 × 1.39%, 줄 간격 = 글자 × 1.19. 선·화살촉 두께는 예전 실제 크기 유지(단위가 커진 만큼 줄임).
   var K = 100, LINE_H = 0.74, PAD_Y = 0.2, CHAR_W = 0.44, PAD_X = 0.3, MIN_W = 1.5;
   // FONT 0.59: 앱 글꼴(Noto Sans KR 굵게) 대문자 높이 0.76em 이 샘플(Arial 0.72em)보다 커서 글자 높이가 같게 줄임
-  var STUB = 0.65, ARROW_L = 0.24, ARROW_W = 0.11, LINE_W = 0.07, FONT = 0.59, TIP_R = 0.26, BOX_SW = 0.05;
+  var STUB = 0.65, ARROW_L = 0.46, ARROW_W = 0.2, LINE_W = 0.07, FONT = 0.59, TIP_R = 0.26, BOX_SW = 0.05;
   // 마킹 크기는 도곽 기준으로 고정: 단위 u = 도곽 긴 변 × EQ_UNIT. 화면 확대·축소와 함께 똑같이 커지고 작아진다
   // (축소해도 최소 크기로 키워 보이게 하지 않음).
+  // 화살촉: 2026-12-17 사용자 "화살표 크기 좀 키워줘 너무 작다" → 0.24×0.11 에서 약 1.9배 (화면·출력 그림·DXF 모두)
   var EQ_UNIT = 0.0224; // 도곽 긴 변 대비 (글자 대문자 높이 = 샘플과 같음, 줄 간격 0.74 × 0.0224 = 1.66% = 샘플)
   // 지시선이 박스 옆면에 붙는 높이 (박스 위에서부터 비율, 0.5 = 가운데)
   var LEADER_Y = 0.4;
@@ -58,9 +59,8 @@
     }
     // 박스: 흰 바탕 + 마킹 색 테두리·글씨 (기본 빨강)
     g.appendChild(svgEl('rect', { class: 'eq-box', x: off.x * K, y: off.y * K, width: sz.w * K, height: sz.h * K, fill: '#FFFFFF', stroke: c, 'stroke-width': BOX_SW * K, rx: 6 }));
-    var fg = c;
     lb.forEach(function (t, i) {
-      var tx = svgEl('text', { x: (off.x + sz.w / 2) * K, y: (off.y + PAD_Y + LINE_H * (i + 0.5)) * K, fill: fg, 'font-size': FONT * K, 'font-weight': 700, 'text-anchor': 'middle', 'dominant-baseline': 'central' });
+      var tx = svgEl('text', { x: (off.x + sz.w / 2) * K, y: (off.y + PAD_Y + LINE_H * (i + 0.5)) * K, fill: c, 'font-size': FONT * K, 'font-weight': 700, 'text-anchor': 'middle', 'dominant-baseline': 'central' });
       tx.textContent = t; g.appendChild(tx);
     });
     // 누르는 영역(투명): 화살표 끝(옮기기)·박스(편집/끌기). 화면에서 최소 44px 이 되게 테두리 두께를 CSS 변수로 키운다.
@@ -202,6 +202,14 @@
     relayout(v, items);
     return { off: r2(me.o), others: changedOf(items) };
   }
+  // 새 마킹 자리: 고른 장비가 모두 찍힌 크기로 자리를 잡는다. full 이 아니면(철근콘크리트) 아직 적은 게 없어 한 줄이므로 위쪽 박스는 그만큼 내려 둔다
+  function placeNew(tip, codes, full) {
+    var tmp = { id: '_new', codes: codes, no: S.equips.length + 1 }, nl = autoLayout(V, { e: tmp, tip: tip }), o = nl.off;
+    if (!full) o = r2(keepGap(o, sizeOf(tmp).h, LINE_H + PAD_Y * 2));
+    return { at: { x: tip.x, y: tip.y, bx: o.x, by: o.y }, others: nl.others };
+  }
+  // 줄 수가 바뀌어 박스 높이가 h0 → h1 이 될 때: 화살표 끝보다 위에 있는 박스는 아래쪽을 그대로 두고 위로 늘린다(끝을 가리지 않게)
+  function keepGap(o, h0, h1) { return o.y + h0 / 2 < 0 ? { x: o.x, y: o.y + h0 - h1 } : o; }
   function relayout(v, items, all) {
     for (var pass = 0; pass < 4; pass++) {
       var changed = false;
@@ -276,13 +284,13 @@
     if (!imgId) {
       if (pendingFocus) { pendingFocus = null; ui.toast(floor + ' 도면이 없어 위치를 보여 줄 수 없습니다. 먼저 도면을 불러와 주세요.', 4000); }
       el.appendChild(h('div', { class: 'empty' }, h('p', null, floor + ' 도면이 없습니다.'),
-        h('p', null, h('button', { class: 'btn primary', onclick: function () { DM.floors.pickBulkPdf(); } }, '전체 도면 PDF 불러오기 (쪽마다 층)')),
+        C.loadChoice(true),
         h('p', { class: 'sub' }, '결함 위치도에 도면을 불러오면 여기서도 같은 도면을 씁니다. 장비조사용 도면이 따로 있으면 [도면 불러오기]로 여세요.')));
       return;
     }
     var hint = pathMode ? '번호를 매길 순서대로 마킹들을 지나가게 선을 그으세요. 손을 떼면 1번부터 재정렬됩니다. (두 손가락: 확대 / 뒤로가기: 취소)'
-      : placing ? '도면에서 ' + placing.label + ' 조사 위치를 누르세요. (뒤로가기: 취소)'
-      : addMode ? '조사 위치를 누르면 조사 장비를 골라(여러 개 가능) 마킹을 추가합니다. 박스를 끌면 위치 조절.'
+      : placing && placing.hint ? placing.hint : placing ? '도면에서 ' + placing.label + ' 조사 위치를 누르세요. (뒤로가기: 취소)'
+      : addMode ? '조사 위치를 누르면 구조형식부터 고릅니다. 박스를 끌면 위치 조절.'
         : '박스를 누르면 편집, 박스를 끌면 지시선 조절, 화살표 끝을 끌면 조사 위치 이동. ' + (ids.own ? '' : '(결함 위치도 도면 사용 중)');
     var band = C.modeBand(hint, placing || addMode || pathMode, function () { cancelAll(); render(el); });
 
@@ -305,7 +313,7 @@
     var conf = DM.equipConf(S.project), used = {};
     S.equips.forEach(function (e) { (e.codes || []).forEach(function (c) { used[c] = 1; }); });
     var list = conf.list.filter(function (q) { return used[q.code]; });
-    Object.keys(used).forEach(function (c) { if (!conf.list.some(function (q) { return q.code === c; })) list.push({ code: c, name: '(목록에 없음)' }); });
+    Object.keys(used).forEach(function (c) { if (!conf.list.some(function (q) { return q.code === c; })) list.push({ code: c, name: (DM.equipItemName && DM.equipItemName(c)) || '(목록에 없음)' }); });
     if (!list.length) list = conf.list.filter(function (q) { return q.checked; });
     return h('div', { class: 'eq-legend', 'aria-label': '장비조사 범례' }, h('b', null, '장비조사 범례'),
       list.map(function (q) { return h('div', null, h('span', { class: 'eq-code-tag' }, q.code), ' ' + q.name); }));
@@ -415,8 +423,15 @@
       }
       if (g.moved) return;
       if (g.lock) { ui.lockedTap(); return; }
-      if (row) { DM.openEquipEditor(id); return; }
       var q = C.toRatio(v, C.cX(e), C.cY(e));
+      if (placing && placing.hint) { // 철근콘크리트: 자리 추가(at) / 합칠 마킹 고르기(mark)
+        var P = placing, out = q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1;
+        if (P.mark ? !row : out) { if (P.mark) ui.toast('합칠 마킹의 박스를 누르세요.'); return; }
+        cancelPlacing(true); rerender();
+        if (P.mark) P.mark(row); else P.at({ x: r4(q.x), y: r4(q.y) });
+        return;
+      }
+      if (row) { DM.openEquipEditor(id); return; }
       if (q.x < 0 || q.x > 1 || q.y < 0 || q.y > 1) return;
       if (placing) {
         var pid = placing.id, pr = S.equips.find(function (x) { return x.id === pid; }), pp = { x: r4(q.x), y: r4(q.y) };
@@ -428,39 +443,13 @@
         return;
       }
       if (addMode) {
-        // 찍을 때마다 장비 고르기 (2026-12-09 사용자: "누르면 > R S D 중 선택 (중복 가능)", 등록해 둔 장비에서만)
-        pickCodes(function (codes) {
+        firstCodes(function (codes, rc) {
           // 번호는 저장 뒤 정해지므로, 배치 계산은 같은 줄 수·비슷한 글자 수의 임시 행으로 한다
-          var np = { x: r4(q.x), y: r4(q.y) }, tmp = { id: '_new', codes: codes, no: S.equips.length + 1 };
-          var nl = autoLayout(v, { e: tmp, tip: np });
-          np.bx = nl.off.x; np.by = nl.off.y; np.codes = codes;
-          ui.guard(function () { return S.addEquip(np, nl.others).then(function (row2) { ui.toast('No.' + row2.no + ' (' + DM.equipLabels(row2).join('·') + ') 추가 · 박스를 누르면 편집'); }); })();
+          var nl = placeNew({ x: r4(q.x), y: r4(q.y) }, codes, !(rc.rc || rc.sm)), np = Object.assign(nl.at, { codes: codes }, rc);
+          // 찍자마자 편집창을 열어 내용을 쭉 입력 (2026-12-15 사용자: "결함 마킹처럼 마킹 누르자마자 내용 입력을 쭉 하고 마킹과 조사표에 내용이 저장되는 방식으로")
+          ui.guard(function () { return S.addEquip(np, nl.others).then(function (row2) { DM.openEquipEditor(row2.id, null, null, true, row2.rc || row2.sm ? 'start' : undefined); }); })();
         });
       }
-    }
-    /* 장비 고르기 창: 등록된 장비(장비 목록) 버튼, 여러 개 켜기. 처음엔 바로 전에 고른 것(없으면 목록의 기본 체크)이 켜져 있다.
-       [확인] → 그 장비로 마킹, [닫기] → 마킹 안 함 */
-    function pickCodes(done) {
-      var conf = DM.equipConf(S.project), list = conf.list;
-      if (!list.length) { ui.toast('[장비 목록]에 장비를 먼저 등록해 주세요.', 3500); return; }
-      var on = (pickCodes.last || list.filter(function (x) { return x.checked; }).map(function (x) { return x.code; }))
-        .filter(function (c) { return list.some(function (x) { return x.code === c; }); });
-      var grid = h('div', { class: 'qk-grid two' }), sh, ok;
-      function paint() {
-        grid.textContent = '';
-        list.forEach(function (x) {
-          var sel = on.indexOf(x.code) >= 0;
-          grid.appendChild(h('button', { type: 'button', class: 'btn qk-opt' + (sel ? ' on' : ''), 'aria-pressed': sel ? 'true' : 'false', onclick: function () {
-            on = sel ? on.filter(function (c) { return c !== x.code; }) : list.map(function (y) { return y.code; }).filter(function (c) { return c === x.code || on.indexOf(c) >= 0; });
-            paint();
-          } }, h('b', null, x.code), ' ' + x.name));
-        });
-        if (ok) { ok.disabled = !on.length; ok.textContent = on.length ? on.join(' · ') + ' 로 마킹' : '장비를 1개 이상 고르세요'; }
-      }
-      ok = h('button', { class: 'btn primary grow', onclick: function () { if (!on.length) return; pickCodes.last = on.slice(); sh.close(); done(on.slice()); } }, '');
-      sh = ui.sheet('조사 장비 고르기', h('div', { class: 'qk' }, h('p', { class: 'sub' }, '이 자리에서 조사한 장비를 모두 누르세요 (여러 개 가능)'), grid),
-        [h('button', { class: 'btn', onclick: function () { sh.close(); } }, '닫기'), ok]);
-      paint();
     }
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
@@ -470,6 +459,32 @@
       var r = C.rectOf(el);
       C.zoomAt(v, C.cX(e) - r.left, C.cY(e) - r.top, v.z * Math.pow(1.0015, -e.deltaY));
     }, { passive: false });
+  }
+  /* 장비 고르기 창: 등록된 장비(장비 목록) 버튼, 여러 개 켜기. 처음엔 바로 전에 고른 것(없으면 목록의 기본 체크)이 켜져 있다.
+     [확인] → 그 장비로 마킹, [닫기] → 마킹 안 함.
+     구조를 철근콘크리트로 두면 배근·강도·규격… 을 한 화면에 적는 마킹(rebar.js), 철골은 예전 화면. done(codes, 행에 더할 값) */
+  function lastCodes(list) {
+    return (S.eqPick || list.filter(function (x) { return x.checked; }).map(function (x) { return x.code; })).filter(function (c) { return list.some(function (x) { return x.code === c; }); });
+  }
+  /* 새 마킹: 철근콘크리트면 장비를 묻지 않고 바로 전 장비(처음엔 목록의 기본 체크)로 찍고 부재 이름·모양 창부터
+     (2026-12-17 사용자 "처음 마킹 찍으면 이 화면 말고 부재 이름이랑 부재 그림(형태) 고르는 창이 먼저"). (2026-12-18 부터는 아래 구조형식 선택 창이 먼저) */
+  // 2026-12-18 사용자 "마킹 처음 찍을 떄 이거 없애고 … 저기 뜨는 팝업이 제일 먼저 나오게 해줘": 새 마킹은 늘 구조형식 고르기 창부터.
+  // 철근콘크리트면 [확인] 뒤 부재 이름·모양 창 (그 창의 '조사 장비 … 눌러서 바꾸기' 버튼은 뺌)
+  function firstCodes(done) { pickCodes(done); }
+  /* 구조형식 고르기 (2026-12-18 사용자 "조사장비 선택 말고 구조형식 선택으로 바꿔 / 어차피 마킹 안에 회색처리 되있다가 조사하면 하나씩 켜서 하는데 저기서 선택하는건 의미가 없는 것 같아").
+     장비는 묻지 않고 목록의 기본 장비(바로 전 것)로 찍음. 누르면 바로 다음 창 */
+  function pickCodes(done) {
+    var list = DM.equipConf(S.project).list;
+    if (!list.length) { ui.toast('[장비 목록]에 장비를 먼저 등록해 주세요.', 3500); return; }
+    var codes = lastCodes(list); if (!codes.length) codes = list.map(function (x) { return x.code; });
+    var kind = S.eqKind || 'rc', sh;
+    var kinds = h('div', { class: 'qk-grid two eq-kind' }, [['rc', '철근콘크리트'], ['st', '철골']] /* '철골 · 기타' → '철골' (2026-12-18 사용자 "그냥 철골로 하고 나머지 구조 형식은 추가하면 버튼 새로 만들면 돼") */.map(function (k) {
+      return h('button', { type: 'button', class: 'btn qk-opt' + (kind === k[0] ? ' on' : ''), 'aria-pressed': String(kind === k[0]), onclick: function () {
+        S.eqKind = k[0]; sh.close(); done(codes.slice(), (k[0] === 'rc' && DM.rebar.start(codes.slice())) || (k[0] === 'st' && DM.stmark && DM.stmark.start()) || {}); // 철골 = stmark.js 화면
+      } }, k[1]);
+    }));
+    sh = ui.sheet('구조형식 선택', h('div', { class: 'qk' }, kinds, h('p', { class: 'sub' }, '조사 항목은 마킹 안에서 조사한 것만 켜집니다')),
+      [h('button', { class: 'btn grow', onclick: function () { sh.close(); } }, '닫기')], null, { side: true }); // 가운데 말고 오른쪽 탭에 (2026-12-18 사용자 "탭 오른쪽에 뜨게하고 가운데 말고")
   }
   function replaceMark(v, g, n) { if (g.g.parentNode) { g.g.parentNode.replaceChild(n, g.g); n.classList.add('drag'); g.g = n; } }
   function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) || 1; }
@@ -516,7 +531,13 @@
     placing.unlayer = ui.pushLayer(function () { cancelPlacing(); rerender(); });
     rerender();
   }
-  function cancelPlacing() { if (placing) { var u = placing.unlayer; placing = null; if (u) u(); } }
+  function cancelPlacing(done) { if (placing) { var p = placing; placing = null; if (p.unlayer) p.unlayer(); if (done !== true && p.cancel) setTimeout(p.cancel, 0); } }
+  // 도면에서 한 곳(at) 또는 마킹 하나(mark) 고르기 (rebar.js). 그만두면 cancel
+  function pick(o) {
+    cancelAll(); placing = o;
+    placing.unlayer = ui.pushLayer(function () { cancelPlacing(); rerender(); });
+    rerender();
+  }
   function cancelAll() { cancelPlacing(); cancelPath(true); addMode = false; }
   function rerender() { if (DM.activeTab && DM.activeTab() === 'eplan') render(document.getElementById('main')); }
 
@@ -528,5 +549,5 @@
   }
 
   DM.registerTab({ id: 'eplan', label: '장비위치도', order: 4, render: render, leave: function () { cancelPlacing(); cancelPath(true); } });
-  DM.equipPlan = { autoLayout: function (t) { return autoLayout(V, t); }, sizeOf: sizeOf }; // 테스트용
+  DM.equipPlan = { placeNew: placeNew, keepGap: function (o, h0, h1) { return r2(keepGap(o, h0, h1)); }, pick: pick, hasPlan: function () { return !!planIds(S.project.activeFloor).img; }, pickCodes: pickCodes, firstCodes: firstCodes, autoLayout: function (t) { return autoLayout(V, t); }, sizeOf: sizeOf }; // 테스트용
 })(window.DM = window.DM || {});

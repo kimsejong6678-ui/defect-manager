@@ -2,6 +2,7 @@
    통신은 native/android/NearbyLinkPlugin.java (구글 Nearby Connections: 블루투스로 찾고 와이파이 직접 연결로 전송).
    - 태블릿에서 [카메라 폰 연결 켜기] → 폰 카메라 앱이 찾아서 자동으로 붙는다. 인터넷·핫스팟 필요 없음.
    - 태블릿 → 폰: 결함 목록(층·번호·유형·사진 여부·사진번호)과 '찍을 대상'(태블릿에서 열린 결함 편집창).
+     단면 규격(D) 창이면 대상에 그 마킹의 치수 칸(rows)도 같이 보낸다 — 저장 전이라 목록에 없을 수 있어서 (카메라 앱 1.2.0 부터 표시).
      목록은 데이터가 바뀔 때마다 다시 보낸다. 폰에서도 목록에서 대상을 직접 고를 수 있다.
    - 폰 → 태블릿: 셔터를 누를 때마다 사진(대상 결함 id 포함). 저장 규칙은 photorecv.js(DM.photoIn.receivePhoto):
      그 행의 편집창이 열려 있으면 편집창으로, 이미 사진이 있으면 폰에 교체 확인을 묻고, 같은 사진(uid)은 한 번만 저장.
@@ -41,12 +42,13 @@
         return { id: d.id, no: d.no, floor: d.floor, location: d.location || '', member: d.member || '', typeShape: d.typeShape || '',
           hasNew: !!d.newPhotoId, hasOld: !!d.oldPhotoId, photoNo: d.photoNo || '', placed: typeof d.x === 'number' };
       }).concat(DM.views ? DM.views.all(p).map(function (w) { // 전경(18.26.0): 태블릿에서 전경 창을 열면 폰의 찍을 대상이 된다
-        return { id: w.id, no: DM.views.label(w.no), floor: w.floor, view: true, typeShape: '전경 사진' + (w.memo ? ' · ' + w.memo : ''), hasNew: !!(w.photoIds && w.photoIds.length), nPhotos: (w.photoIds || []).length, hasOld: false, photoNo: '', placed: true };
+        return { id: w.id, no: DM.views.name(w), floor: w.floor, view: true, typeShape: '전경 사진' + (w.memo ? ' · ' + w.memo : ''), hasNew: !!(w.photoIds && w.photoIds.length), nPhotos: (w.photoIds || []).length, hasOld: false, photoNo: '', placed: true };
       }) : []),
     };
   }
   function targetPayload() {
     var t = DM.photoIn ? DM.photoIn.curTarget() : null;
+    if (t && t.steelId) { var r = t.row(); return { t: 'target', id: r ? r.id : '', rows: r ? t.rows() : [], win: t.win(), clear: !r && t.busy() }; } // win 이 바뀌면 폰도 새로 맞춤, clear = 폰에서 고른 결함도 지움
     return { t: 'target', id: t ? t.id : '' };
   }
   function sendList(id) { sendTo(id, listPayload()); sendTo(id, targetPayload()); }
@@ -58,8 +60,9 @@
   // 태블릿에서 결함 편집창을 열고 닫을 때 폰의 '찍을 대상'을 바꾼다
   function watchTarget() {
     var t = targetPayload();
-    if (t.id === st.lastTarget) return;
-    st.lastTarget = t.id;
+    var k = JSON.stringify(t); // 치수를 적거나 사진이 들어와 내용만 바뀌어도 다시 보냄
+    if (k === st.lastTarget) return;
+    st.lastTarget = k;
     if (Object.keys(st.phones).length) sendTo(null, t);
     updChip();
   }
@@ -136,7 +139,7 @@
     if (!st.chip) { st.chip = h('button', { class: 'bt-live cam-live', type: 'button', onclick: openMenu }); document.body.appendChild(st.chip); }
     var names = phoneNames(), t = DM.photoIn ? DM.photoIn.curTarget() : null, txt;
     if (msg) txt = msg;
-    else txt = '카메라 폰 · ' + (names.length ? names.join(', ') + ' 연결됨' : '폰 기다리는 중') + (t ? ' · 대상 ' + t.label().replace(/\s*현재 사진$/, '') : '');
+    else txt = '카메라 폰 · ' + (names.length ? names.join(', ') + ' 연결됨' : '폰 기다리는 중') + (t && t.label() ? ' · 대상 ' + t.label().replace(/\s*현재 사진$/, '') : '');
     st.chip.className = 'bt-live cam-live' + (st.on ? ' on' : '') + (st.on && names.length ? ' ready' : '');
     if (st.chip.textContent !== txt) st.chip.textContent = txt;
   }
@@ -167,7 +170,7 @@
     s = ui.sheet('카메라 폰 연결', [
       h('p', { class: 'msg' }, st.on
         ? (names.length ? '연결된 카메라 폰: ' + names.join(', ') + '. ' : '카메라 폰을 기다리는 중입니다. 폰에서 결함조사 카메라 앱을 여세요. ')
-          + '결함 편집창을 열면 폰 화면에 그 번호가 뜨고, 폰에서 찍으면 바로 이 행에 저장됩니다.'
+          + '결함 편집창이나 단면 규격(D) 창을 열면 폰 화면에 그 번호가 뜨고, 폰에서 찍으면 바로 그 칸에 저장됩니다.'
         : '카메라 폰 연결이 꺼져 있습니다.'),
       diagBox(),
       n && n.openSettings ? h('div', { class: 'cam-btns' }, [setBtn('bt', '블루투스 설정'), setBtn('wifi', '와이파이 설정'), setBtn('loc', '위치 설정'), setBtn('app', '앱 권한')]) : null,

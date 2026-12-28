@@ -32,7 +32,7 @@
             if (n != null && n.trim()) return S.createProject(n.trim()).then(function () { go('plan'); });
           });
         }) }, '+ 새 프로젝트'),
-        h('button', { class: 'btn', onclick: function () { DM.openRestore(); } }, '백업에서 복원')));
+        h('button', { class: 'btn', onclick: function () { DM.openRestore(); } }, '불러오기')));
       if (!ps.length) { wrap.appendChild(h('div', { class: 'empty' }, h('p', null, '프로젝트가 없습니다.'), h('p', { class: 'sub' }, '[+ 새 프로젝트]로 현장을 만드세요.'))); return; }
       wrap.appendChild(h('div', { class: 'plist' }, ps.map(function (p) {
         var cur = S.project && S.project.id === p.id;
@@ -42,7 +42,7 @@
           h('div', { class: 'pinfo' }, h('b', null, p.name), h('div', { class: 'sub' }, '결함 ' + p.defectCount + '건 · 장비조사 ' + (p.equipCount || 0) + '건 · 층 ' + p.floors.join(', ') + ' · ' + new Date(p.updatedAt).toLocaleString('ko-KR')), bk),
           h('div', { class: 'pact' },
             h('button', { class: 'btn ' + (cur ? '' : 'primary'), onclick: ui.guard(function () { return (cur ? Promise.resolve() : S.openProject(p.id)).then(function () { go('plan'); }); }) }, cur ? '이어서 작업' : '열기'),
-            h('button', { class: 'btn small', onclick: function () { DM.openBackup(p.id, p.name); } }, '백업'),
+            h('button', { class: 'btn small', onclick: function () { DM.openBackup(p.id, p.name); } }, '내보내기'),
             h('button', { class: 'btn danger small', onclick: ui.guard(function () {
               return ui.confirm('"' + p.name + '" 프로젝트와 사진을 모두 삭제할까요? 되돌릴 수 없습니다.', '삭제', true).then(function (ok) { if (ok) return S.deleteProject(p.id); });
             }) }, '삭제')));
@@ -93,15 +93,27 @@
         }) }, [h('option', { value: 'right' }, '오른쪽 (기본)'), h('option', { value: 'left' }, '왼쪽 (왼손잡이 모드)')])),
       h('p', { class: 'sub' }, '위치도의 도구 버튼을 도면 옆 세로 막대로 두고, 마킹을 찍거나 누르면 나오는 결함·장비·전경 입력창은 그 막대 위로 겹쳐 띄웁니다(화면 폭의 30%). 폭이 좁은 화면(폰 세로)에서는 입력창은 아래에서, 도구는 위쪽 한 줄입니다.')));
 
+    // 단축키 (PC 판만, 2026-12-21 사용자: "각 버튼별 단축키 지정 설정도 가능하게 … 게임들에 있는 기능처럼")
+    if (DM.PC && DM.hotkeys) box.appendChild(h('section', { class: 'card' }, h('h3', null, '단축키'),
+      h('p', { class: 'sub' }, '기능마다 키를 두 개까지 정할 수 있습니다. [단축키 설정]은 기능 목록에서 고르고, [화면에서 눌러 지정]은 화면의 버튼을 직접 눌러 바꿉니다. 이 PC 에만 저장됩니다.'),
+      h('div', { class: 'toolbar' },
+        h('button', { class: 'btn', onclick: function () { DM.hotkeys.open(); } }, '단축키 설정'),
+        h('button', { class: 'btn', onclick: function () { DM.go('plan'); setTimeout(DM.hotkeys.startPick, 150); } }, '화면에서 눌러 지정'))));
+
+    if (DM.cadMouse) { // PC 판만 (www/pc/cadmouse.js, 2026-12-28)
+      var cadC = h('input', { type: 'checkbox', checked: DM.cadMouse.on(), onchange: ui.guard(function () { return S.saveSettings({ cadMouse: cadC.checked }).then(function () { DM.cadMouse.sync(); ui.toast(cadC.checked ? 'CAD 방식 마우스를 켰습니다.' : '예전 방식으로 바꿨습니다. (왼쪽 버튼으로 끌면 도면 이동)'); }); }) });
+      box.appendChild(h('section', { class: 'card' }, h('h3', null, '마우스'), h('label', { class: 'dfx-chk' }, cadC, ' CAD 방식 마우스'),
+        h('p', { class: 'sub' }, '왼쪽 버튼으로 끌면 영역 선택, 휠을 누른 채 끌면 도면 이동, 오른쪽 버튼은 끝내기·다시 하기입니다. 끄면 왼쪽 버튼으로 끌어 도면을 움직입니다. (휠 버튼이 없는 노트북)')));
+    }
     // 현장 전용 항목 (지금 연 현장만): 직접 입력에서 [이 현장 목록에 추가] 한 것. 순서 바꾸기·지우기
     if (S.project) {
       var ciCard = h('section', { class: 'card' });
-      var ciName = function (k) { return k === 'ns' ? '비구조요소 구분' : k === 'base' ? '기본 결함' : k === 'sub:균열' ? '균열 모양 (추가 결함)' : k.replace(/^sub:/, '') + ' 추가 결함'; };
+      var ciName = function (k) { return k === 'member' ? '부재' : k === 'ns' ? '비구조요소 구분' : k === 'base' ? '기본 결함' : k === 'sub:균열' ? '균열 모양 (추가 결함)' : k.replace(/^sub:/, '') + ' 추가 결함'; };
       var ciPaint = function () {
         var all = S.project.settings.customItems || {}, keys = Object.keys(all).filter(function (k) { return (all[k] || []).length; });
         ciCard.textContent = '';
         ciCard.appendChild(h('h3', null, '현장 전용 항목 — ' + S.project.name));
-        ciCard.appendChild(h('p', { class: 'sub' }, '결함 입력의 직접 입력 칸에서 [이 현장 목록에 추가]를 체크하면 다음부터 그 화면 끝(직접 입력 앞)에 ★ 버튼으로 나옵니다. 이 현장에서만 쓰이고, 백업에도 같이 갑니다.'));
+        ciCard.appendChild(h('p', { class: 'sub' }, '결함 입력의 직접 입력 칸에서 [이 현장 목록에 추가]를 체크하면 다음부터 그 화면 끝(직접 입력 앞)에 ★ 버튼으로 나옵니다. 이 현장에서만 쓰이고, 내보낸 파일에도 같이 갑니다.'));
         if (!keys.length) { ciCard.appendChild(h('p', { class: 'sub' }, '아직 없습니다.')); return; }
         keys.forEach(function (k) {
           var a = all[k].slice();
@@ -143,8 +155,8 @@
         h('button', { class: 'btn', onclick: ui.guard(function () {
           return ui.prompt('프로젝트 이름', S.project.name).then(function (n) { if (n != null && n.trim()) { S.project.name = n.trim(); return S.saveProject().then(renderActive); } });
         }) }, '이름 변경'),
-        h('button', { class: 'btn', onclick: function () { DM.openBackup(S.project.id, S.project.name); } }, '이 프로젝트 백업')) : h('p', { class: 'sub' }, '열린 프로젝트 없음'),
-      h('p', { class: 'sub' }, '백업 파일 하나에 조사표·위치도·사진·도면이 모두 들어갑니다. 다른 기기나 앱을 다시 깐 뒤에는 홈 → [백업에서 복원].')));
+        h('button', { class: 'btn', onclick: function () { DM.openBackup(S.project.id, S.project.name); } }, '이 프로젝트 내보내기')) : h('p', { class: 'sub' }, '열린 프로젝트 없음'),
+      h('p', { class: 'sub' }, '내보낸 파일 하나에 조사표·위치도·사진·도면이 모두 들어갑니다. 다른 기기나 앱을 다시 깐 뒤에는 홈 → [불러오기].')));
     box.appendChild(h('section', { class: 'card' }, h('h3', null, '정보'), h('p', { class: 'sub' }, '결함조사 매니저 모바일 v' + DM.VERSION + ' · 모든 데이터는 이 기기에만 저장됩니다.')));
   }
   function paintStorage(el, e) {
@@ -206,8 +218,8 @@
     var nav = document.getElementById('nav'); nav.textContent = '';
     // 좁은 화면·큰 글자에서는 '결함/위치도'처럼 앞 두 글자 뒤에서만 줄바꿈 (글자가 서로 붙지 않게)
     DM.tabs.forEach(function (t) {
-      var L = t.label, lab = L.length > 3 ? [L.slice(0, 2), h('wbr'), L.slice(2)] : [L];
-      nav.appendChild(h.apply(null, ['button', { class: 'nav-btn' + (t.id === active ? ' on' : ''), 'aria-label': L, onclick: function () { if (ui.sideOpen()) { ui.lockedTap(); return; } go(t.id); } }].concat(lab))); // 입력창이 떠 있으면 탭 이동 막음
+      var L = t.label, lab = t.lines ? [t.lines[0], h('br'), t.lines[1]] : L.length > 3 ? [L.slice(0, 2), h('wbr'), L.slice(2)] : [L]; // lines = 두 줄로 보일 이름 (변형 및 / 기울기)
+      nav.appendChild(h.apply(null, ['button', { class: 'nav-btn' + (t.id === active ? ' on' : ''), 'aria-label': L, onclick: function () { if (ui.sideOpen()) { ui.lockedTap(); return; } go(t.id); } }, h.apply(null, ['span', { class: 'nav-lb' }].concat(lab))])); // 이름을 span 에 넣어야 좁은 폰에서 두 줄로 접힘 // 입력창이 떠 있으면 탭 이동 막음
     });
     var pr = document.getElementById('hdrProject');
     pr.textContent = S.project ? S.project.name : '프로젝트 없음';
@@ -272,15 +284,16 @@
     window.addEventListener('resize', function () { clearTimeout(rz); rz = setTimeout(function () {
       applyLayout();
       var side = ui.sideSheet();
-      if (side !== wasSide) { wasSide = side; if (active === 'plan' || active === 'eplan') renderActive(); }
+      if (side !== wasSide) { wasSide = side; if (['plan', 'eplan', 'deform', 'mwall'].indexOf(active) >= 0) renderActive(); }
     }, 120); });
     document.addEventListener('scroll', function (e) { if (e.target && e.target.classList && e.target.classList.contains('toolbar')) updHints(); }, true);
     new MutationObserver(function () { updHints(); }).observe(document.getElementById('main'), { childList: true });
     S.init().then(function () { applyLayout(); return DM.db.getMeta('activeTab', 'home'); }).then(function (t) {
       active = DM.tabs.some(function (x) { return x.id === t; }) ? t : 'home';
-      if (!S.project && ['sheet', 'plan', 'esheet', 'eplan'].indexOf(active) >= 0) active = 'home';
+      if (!S.project && ['sheet', 'plan', 'esheet', 'eplan', 'eqty', 'deform', 'mwall', 'extra'].indexOf(active) >= 0) active = 'home';
       renderNav(); renderActive();
       if (DM.cam) DM.cam.autoStart(); // 켜 두었던 카메라 폰 연결 다시 켜기
+      if (DM.watchOpenedFiles) DM.watchOpenedFiles(); // 파일 관리자에서 백업 ZIP 을 눌러 연 경우 (18.40.0, 안드로이드)
     }).catch(function (e) {
       document.getElementById('main').appendChild(h('div', { class: 'banner-err' }, '저장소를 열 수 없습니다: ' + DM.describeError(e)));
     });

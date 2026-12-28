@@ -1,7 +1,7 @@
 /* 데이터 모델: PC v12 결함표(17컬럼)와 1:1 대응. 순수 로직만 있고 DOM/DB 의존 없음. */
 (function (DM) {
   'use strict';
-  DM.VERSION = '18.38.0';
+  DM.VERSION = '18.49.0';
   DM.uid = function (p) { return (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
 
   // PC app.py COLUMNS / COL_WIDTHS 와 동일한 순서·이름
@@ -23,9 +23,9 @@
      여러 개 고른 추가 결함은 defectSub 에 '|' 로 이어 저장. '+입력' = 직접 입력(글자는 customType/customSub/customCrack). */
   DM.TYPE_VER = 2;
   DM.LOCATIONS = ['-', '천장'];
-  DM.MEMBERS = ['슬래브', '큰보', '작은보', '드롭패널', '벽체', '기둥', '비구조요소'];
-  // 두 칸씩 줄: 천장 = 슬래브 비구조 / 큰보 작은보 / 드롭패널, - = 벽체 비구조 / 기둥 (2026-12-09 사용자)
-  DM.MEMBERS_BY_LOC = { '천장': ['슬래브', '비구조요소', '큰보', '작은보', '드롭패널'], '-': ['벽체', '비구조요소', '기둥'] };
+  DM.MEMBERS = ['슬래브', '큰보', '작은보', '드롭패널', '철골보', '벽체', '기둥', '비구조요소'];
+  // 두 칸씩 줄: 천장 = 슬래브 비구조 / 큰보 작은보 / 드롭패널 철골보(2026-12-11 사용자), - = 벽체 비구조 / 기둥 (2026-12-09 사용자)
+  DM.MEMBERS_BY_LOC = { '천장': ['슬래브', '비구조요소', '큰보', '작은보', '드롭패널', '철골보'], '-': ['벽체', '비구조요소', '기둥'] };
   DM.NS_BY_LOC = { '천장': ['마감재', '+입력'], '-': ['조적벽체', '바닥', '벽체', '파라펫', '난간', '마감재', '이질접합부 이격', '+입력'] };
   DM.NONSTRUCT_SUBS = DM.NS_BY_LOC['-'];
   DM.PROGRESS = ['-', '신규', '보수', '재균열', '진행성', '삭제', '조사불가'];
@@ -41,6 +41,7 @@
   ];
   DM.CAUSES = DM.CAUSE_RANKS.reduce(function (a, r) { return a.concat(r.list); }, []);
   var BASE_STRUCT = ['균열', '누수흔적', '콘크리트', '철근노출', '+입력']; // 균열 누수흔적 / 콘크리트 철근노출 / 직접 입력 (2026-12-09 사용자, 천장·- 같음)
+  var BASE_STEEL = ['부식', '접합부 고정상태 불량', '누수흔적', '+입력']; // 철골보: 균열·콘크리트·철근노출 없음 (2026-12-11 사용자)
   var BASE_BY_NS = { '조적벽체': ['균열', '마감재', '누수흔적', '+입력'], '바닥': ['균열', '마감재', '물고임', '타일', '방수층 들뜸', '+입력'],
     '벽체': ['마감재', '타일', '+입력'], '파라펫': ['균열', '누수흔적', '+입력'], '마감재': ['마감재', '+입력'] };
   var FIXED_BASE = { '난간': '난간', '이질접합부 이격': '이질접합부 이격', '+입력': '+입력' }; // 기본 결함 화면 없음
@@ -50,7 +51,6 @@
     '마감재': ['균열', '누수흔적', '박리', '박락', '탈락', '파손', '이격', '들뜸', '고정불량', '+입력'],
     '콘크리트': ['재료 분리', '박리', '박락', '철근노출', '+입력'], '누수흔적': ['-', '백태', '+입력'],
     '타일': ['파손', '들뜸', '균열', '+입력'], '난간': ['부식', '파손', '+입력'] };
-  DM.DEFECT_TYPES = ['균열', '철근노출', '콘크리트', '누수흔적', '마감재', '물고임', '타일', '방수층 들뜸', '난간', '이질접합부 이격', '+입력'];
   DM.optLabel = function (o) { return o === '+입력' ? '직접 입력' : o; };
   // 특이결함 = 녹음이나 메모가 있는 결함 (체크박스 없음, 2026-12-09 사용자). d.memo 는 비고와 다른 현장 메모
   DM.isSpecial = function (d) { return !!(d && (((d.audioIds || []).length) || String(d.memo || '').trim())); };
@@ -61,6 +61,7 @@
   DM.fixedBase = function (d) { return DM.isNS(d) ? (FIXED_BASE[d.nonStructSub] || null) : null; };
   DM.baseOptions = function (d) {
     if (DM.isNS(d)) return BASE_BY_NS[d.nonStructSub] || ['균열', '마감재', '누수흔적', '+입력'];
+    if (d.member === '철골보') return BASE_STEEL;
     return d.member === '드롭패널' ? ['균열', '누수흔적', '+입력'] : BASE_STRUCT;
   };
   // 추가 결함 선택지 (없으면 null). 천장 마감재의 균열 = '균열'·'망상 균열' 두 버튼
@@ -84,7 +85,7 @@
   DM.joinAnd = function (a) { return a.length < 2 ? (a[0] || '') : a.slice(0, -1).join(', ') + ' 및 ' + a[a.length - 1]; };
   // 균열 글자: 수직, 수평 균열 / 망상 균열 / '-' = 균열 / 직접 입력은 친 그대로
   /* 현장 전용 항목 (project.settings.customItems = { 화면 키: ['글자', …] }).
-     화면 키: 'ns' 구분 / 'base' 기본 결함 / 'sub:<기본 결함>' 추가 결함 (마감재의 균열 모양 = 'sub:균열').
+     화면 키: 'member' 부재(친 글자를 d.member 에 그대로) / 'ns' 구분 / 'base' 기본 결함 / 'sub:<기본 결함>' 추가 결함 (마감재의 균열 모양 = 'sub:균열').
      구분·기본 결함 화면에서 고르면 '+입력' + 글자(여러 개면 "A, B 및 C"), 추가 결함 화면에서는 그 글자가 defectSub 항목. */
   DM.customKey = function (screen, d) { return screen === 'sub' ? 'sub:' + (d.defectType || '') : screen === 'crack' ? 'sub:균열' : screen; };
   DM.customList = function (items, key) { return ((items || {})[key] || []).slice(); };
@@ -285,7 +286,9 @@
   // next: Enter([다음]) 때 넘어갈 입력칸을 돌려주는 함수, 없으면 onDone 을 부른다
   DM.numInput = function (inp, o) {
     o = o || {};
-    inp.setAttribute('inputmode', 'decimal');
+    // pad: 프로그램 자체 키패드(ui.keypad)로 치는 칸 → 기기 키보드는 안 올라오게. 진짜 키보드로 치는 것은 그대로 된다
+    inp.setAttribute('inputmode', o.pad ? 'none' : 'decimal');
+    if (o.pad) inp.setAttribute('data-pad', o.last ? 'last' : 'next');
     inp.setAttribute('enterkeyhint', o.last ? 'done' : 'next');
     inp.addEventListener('input', function () {
       var v = inp.value, pos = inp.selectionStart == null ? v.length : inp.selectionStart;
@@ -359,15 +362,17 @@
   };
 
   /* ---------- 장비조사 (PC equipment_cad_ui.py) ----------
-     장비조사 행 1개 = 장비조사 위치도 마킹 1개(1:1). 마킹 박스 안의 글자는 '약칭+번호'(예: R3, D3, S3)이고
-     번호는 결함과 같이 행 순서(seq)로만 매긴다. 기본은 결함과 달리 층별로 다시 시작하지 않고 건물 전체에서 이어진다(설정 equipPerFloor 로 층별 선택 가능)
+     장비조사 행 1개 = 장비조사 위치도 마킹 1개(1:1). 마킹 박스 안의 글자는 '약칭+번호'(예: R3, D2, S1)이고
+     행 No 는 결함과 같이 행 순서(seq)로만 매긴다. 박스 번호는 18.41.0 부터 약칭마다 따로 센다(DM.equipNo). 기본은 결함과 달리 층별로 다시 시작하지 않고 건물 전체에서 이어진다(설정 equipPerFloor 로 층별 선택 가능)
      (층 순서 = 프로젝트 층 목록 순서). */
-  DM.EQUIP_DEFAULTS = [ // PC DEFAULT_EQUIPMENT_LIST. checked = 새 마킹에 기본으로 넣을 장비
-    { code: 'R', name: '슈미트 해머', desc: '콘크리트 강도조사', checked: true },
+  DM.EQUIP_DEFAULTS = [ // 새 프로젝트의 장비 목록 (18.46.0 사용자 지정: D·S·N·R. 나머지는 [장비 목록]에서 등록). 이미 만든 프로젝트는 저장된 목록 그대로. checked = 새 마킹에 기본으로 넣을 장비
     { code: 'D', name: '단면 규격', desc: '부재규격조사', checked: true },
-    { code: 'S', name: '철근 배근', desc: '철근배근조사', checked: true },
-    { code: 'CM', name: '콘크리트 코어 채취', desc: '코어 강도 시험', checked: false },
-    { code: 'OI', name: '철근 탐사', desc: '피복두께·배근 탐사', checked: false },
+    { code: 'S', name: '반발경도', desc: '콘크리트 강도조사 (반발경도법)', checked: true }, // 2026-12-21 사용자 "기존 S는 압축강도에서 반발경도로 바꾸자"
+    { code: 'N', name: '탄산화', desc: '탄산화조사', checked: true },
+    { code: 'R', name: '철근 배근', desc: '철근배근조사', checked: true },
+  ];
+  DM.EQUIP_MORE = [ // [장비 목록]에서 눌러서 바로 넣는 시험 (2026-12-16 사용자가 정한 약칭)
+    ['V', '초음파'] /* 콘크리트 강도 초음파법 (2026-12-21 사용자 "기호는 V로 해줘") */, ['RC', '철근부식도'], ['CL', '염화물'], ['CC', '코어 채취'] /* CC = Concrete Core, 아직 확정 아님 (2026-12-18 사용자, 그 전 임시 AA) */, ['TS', '강재 강도'] /* TS = Tensile Strength (2026-12-18 사용자 "TS로 하고") */, ['MT', '용접접합부'], ['SJ', '볼트접합부'], ['SC', '강재 부식'], ['BC', '볼트접합부 부식'], ['FC', '내화피복'],
   ];
   DM.EQUIP_COLORS = [ // PC COLOR_PALETTE
     { name: '레드', hex: '#DC2626' }, { name: '블루', hex: '#0284C7' }, { name: '그린', hex: '#16A34A' },
@@ -377,11 +382,15 @@
     if (!p.equip) p.equip = { list: DM.EQUIP_DEFAULTS.map(function (e) { return Object.assign({}, e); }), color: DM.EQUIP_COLORS[0].hex };
     return p.equip;
   };
+  // 장비조사표 화면(위 카드·표 머리)에서만 쓰는 짧은 이름. 장비 이름 자체는 그대로 (2026-12-18 사용자 "장비조사표에서만 바꾸라는거였는데 … 조사표만 압축강도로 바꿔")
+  DM.equipShort = function (name) { return name === '콘크리트 압축강도' ? '압축강도' : name; };
+  // 단면 규격(치수·사진 화면이 열리는 장비)의 약칭. 처음엔 D, [장비 목록]에서 약칭을 바꾸면 conf.steelCode 에 남는다
+  DM.steelCode = function () { return (DM.store.project && DM.equipConf(DM.store.project).steelCode) || 'D'; };
   DM.newEquip = function (projectId, o) {
     const now = Date.now();
     return Object.assign({
       id: DM.uid('e_'), projectId: projectId, seq: 1e9, floor: '1F', no: 0,
-      codes: ['R', 'D', 'S'],              // 이 위치에서 조사한 장비 약칭
+      codes: ['D', 'S', 'R'],              // 이 위치에서 조사한 장비 약칭
       nums: {},                            // 장비별 조사 번호(장비에 저장된 측정 번호) { R: '1, 2', S: '1' }
       member: '', gridCol: '', remark: '', color: '',
       x: null, y: null,                    // 화살표 끝(조사 위치), 도면 대비 0~1 비율
@@ -389,7 +398,18 @@
       createdAt: now, updatedAt: now,
     }, o || {});
   };
-  DM.equipLabels = function (e) { return (e.codes || []).map(function (c) { return c + e.no; }); };
+  /* 박스 글자 번호 (18.41.0, 2026-12-10 사용자): 장비 코드마다 따로 센다 — 그 코드를 고른 마킹만 1, 2, 3…
+     (R1 D1 / R2 / R3 D2: 두 번째에 D 가 없어도 D 번호가 비지 않음). e.codeNo = { R: 3, D: 2 } 는 DM.renumberEquips 가 계산.
+     e.labelNo = { R: 5 } 는 사용자가 직접 정한 번호(편집창 '박스 번호') — 그 값을 쓰고, 뒤의 자동 번호는 거기서 이어진다. */
+  DM.equipNo = function (e, c) {
+    if (e.labelNo && e.labelNo[c] > 0) return e.labelNo[c];
+    if (e.codeNo && e.codeNo[c] > 0) return e.codeNo[c];
+    return e.no;
+  };
+  // 도면 박스·번호·수량에 들어가는 약칭. 철근콘크리트 마킹은 값을 적은 항목만 (2026-12-17 사용자 "조사안된 장비는 … 아예 안뜨게 해줘",
+  // R1 D1 다음 마킹은 R2 S1 D2). 다른 마킹은 고른 장비 그대로
+  DM.equipShown = function (e) { return (e.codes || []).filter(function (c) { return !((e.rc || e.sm) && DM.equipOff && DM.equipOff(e, c)); }); };
+  DM.equipLabels = function (e) { return DM.equipShown(e).map(function (c) { return c + DM.equipNo(e, c); }); };
   /* 조사 번호: 자유 입력('1, 2', '3~5'). 숫자 목록으로 풀기 / 보기 좋게 정리 */
   DM.parseNums = function (s) {
     const out = [];
@@ -425,19 +445,46 @@
       last = L; k = 0; return { f: f, lv: L, i: i };
     }).sort(function (a, b) { return a.lv - b.lv || a.i - b.i; }).map(function (x) { return x.f; });
   };
+  /* 층 목록을 위 → 아래 순서로 (18.40.0, 층 고르기·층 관리 목록용): 지붕 > 옥탑 > 3층 상부 > 3층 > 2층 상부 > … > 지하 1층 > PIT.
+     높이가 같으면 원래 순서. 이름을 못 읽는 층은 목록에서 바로 앞 층 바로 아래(다음)에 둔다 */
+  DM.floorsTopDown = function (floors) {
+    let last = 1e6, k = 0;
+    return floors.map(function (f, i) {
+      const L = DM.floorLevel(f);
+      if (isNaN(L)) { k++; return { f: f, lv: last - k * 1e-3, i: i }; }
+      last = L; k = 0; return { f: f, lv: L, i: i };
+    }).sort(function (a, b) { return b.lv - a.lv || a.i - b.i; }).map(function (x) { return x.f; });
+  };
   // 장비 번호: 층 목록 순서 → 같은 층 안에서는 seq 순서로 1..N
   // perFloor 거짓(기본) = 건물 전체 연속, 참 = 층마다 1번부터 다시 (프로젝트 설정 equipPerFloor)
   DM.renumberEquips = function (rows, floors, perFloor) {
     const fi = function (f) { const i = floors.indexOf(f); return i < 0 ? floors.length : i; };
     const list = rows.slice().sort(function (a, b) { return fi(a.floor) - fi(b.floor) || (a.seq || 0) - (b.seq || 0); });
     const changed = [];
-    let n = 0, prev = null;
+    let n = 0, prev = null, cnt = {}, seen = {};
     list.forEach(function (e, i) {
-      if (perFloor && e.floor !== prev) n = 0;
+      if (perFloor && e.floor !== prev) { n = 0; cnt = {}; seen = {}; }
       prev = e.floor; n++;
-      if (e.no !== n || e.seq !== i) { e.no = n; e.seq = i; changed.push(e); }
+      // 코드별 박스 번호: 직접 정한 번호(labelNo)가 있으면 그 값, 아니면 지금까지 그 코드의 가장 큰 번호 + 1
+      const cn = {}, dup = [];
+      DM.equipShown(e).forEach(function (c) {
+        const man = e.labelNo && e.labelNo[c] > 0 ? +e.labelNo[c] : 0;
+        const v = man || (cnt[c] || 0) + 1;
+        cnt[c] = Math.max(cnt[c] || 0, v); cn[c] = v;
+        const k = c + v; if (seen[k]) dup.push(c); else seen[k] = 1;
+      });
+      const dupS = dup.join(',') || undefined;
+      if (e.no !== n || e.seq !== i || JSON.stringify(e.codeNo || {}) !== JSON.stringify(cn) || e.noDup !== dupS) {
+        e.no = n; e.seq = i; e.codeNo = cn; if (dupS) e.noDup = dupS; else delete e.noDup; changed.push(e);
+      }
     });
     return { list: list, changed: changed };
+  };
+  // 같은 번호 범위(건물 전체 또는 층)에서 같은 박스 글자가 두 번 이상 나오는 목록 (예: ['R3', 'D5'])
+  DM.equipDupLabels = function (rows) {
+    const out = [];
+    rows.forEach(function (e) { if (e.noDup) e.noDup.split(',').forEach(function (c) { const t = c + DM.equipNo(e, c); if (out.indexOf(t) < 0) out.push(t); }); });
+    return out;
   };
 
   /* PC sheet_analyzer.renumber_defect_rows 규칙:

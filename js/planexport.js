@@ -12,10 +12,14 @@
     defect: { title: '결함위치도', rows: function (f) { return S.defects.filter(function (d) { return d.floor === f; }); },
       plan: function (f) { var p = (S.project.plans || {})[f] || {}; return p.base || null; },
       src: function (f) { var p = (S.project.plans || {})[f] || {}; return p.baseSrc || null; },
-      draw: function (ctx, W, H, fr, rows, floor) { // 덮개(빗금 사각형) → 결함 마킹. 전경 화살표는 넣지 않는다(18.33.0, 보고서 작성용이라 엑셀 ZIP 으로만)
-        DM.planCore.drawCoversOn(ctx, W, H, fr, DM.planCore.coversOf(floor));
+      draw: function (ctx, W, H, fr, rows) { // 결함 마킹만. 덮개는 '덮개위치도' 파일로 따로(18.40.0). 전경 화살표는 넣지 않는다(18.33.0)
         DM.planCore.drawMarksOn(ctx, W, H, fr, rows);
       } },
+    // 덮개 위치도 (18.40.0): 결함위치도를 내보낼 때 덮개가 있는 층이 있으면 자동으로 파일을 하나 더 만든다(도면 + 덮개만)
+    cover: { title: '덮개위치도', rows: function () { return []; },
+      plan: function (f) { var p = (S.project.plans || {})[f] || {}; return p.base || null; },
+      src: function (f) { var p = (S.project.plans || {})[f] || {}; return p.baseSrc || null; },
+      draw: function (ctx, W, H, fr, rows, floor) { DM.planCore.drawCoversOn(ctx, W, H, fr, DM.planCore.coversOf(floor)); } },
     equip: { title: '장비조사위치도', rows: function (f) { return S.equips.filter(function (e) { return e.floor === f; }); },
       plan: function (f) { var p = (S.project.plans || {})[f] || {}; return p.equip || p.base || null; },
       src: function (f) { var p = (S.project.plans || {})[f] || {}; return p.equip ? p.equipSrc || null : p.baseSrc || null; },
@@ -283,15 +287,26 @@
     }
   }
 
-  // floors 를 차례로 그려 { blob, name, mime } (prog: 진행 글)
+  // 덮개가 있는 층 (덮개위치도를 따로 만들 층)
+  function coverFloors(floors) { return floors.filter(function (f) { return DM.planCore.coversOf(f).length > 0; }); }
+  /* floors 를 차례로 그려 { blob, name, mime, extra:[{ blob, name, mime }] } (prog: 진행 글)
+     결함위치도는 덮개가 있는 층이 있으면 '덮개위치도' 파일을 extra 로 하나 더 만든다(18.40.0, PDF·JPG·DXF 모두) */
   function build(kind, floors, fmt, prog) {
+    return buildOne(kind, floors, fmt, prog).then(function (out) {
+      var cf = kind === 'defect' ? coverFloors(floors) : [];
+      if (!cf.length) return out;
+      prog('덮개위치도 만드는 중…');
+      return buildOne('cover', cf, fmt, prog).then(function (c) { out.extra = [c]; return out; });
+    });
+  }
+  function buildOne(kind, floors, fmt, prog) {
     if (fmt === 'pdf') {
       var nameP = safe(S.project.name) + '_' + KIND[kind].title + (floors.length === 1 ? '_' + safe(floors[0]) : '') + '.pdf';
       return vectorPdf(kind, floors, prog).then(function (r) {
         return { blob: r.blob, name: nameP, mime: 'application/pdf', vec: r.vec, total: floors.length };
       }, function (e) { // 선명한 PDF 를 못 만들면 예전 그림 방식으로
         console.error(e); prog('선명한 PDF 를 만들지 못해 그림 방식으로 만듭니다…');
-        return build(kind, floors, 'pdf-img', prog);
+        return buildOne(kind, floors, 'pdf-img', prog);
       });
     }
     if (fmt === 'pdf-img') fmt = 'pdf';
@@ -319,6 +334,13 @@
     });
   }
 
+  // 여러 파일 → ZIP 하나 (공유용)
+  function bundle(files) {
+    var w = DM.zip.writer();
+    files.forEach(function (f) { w.add(f.name, f.blob); });
+    return w.blob('application/zip').then(function (b) { return { blob: b, name: files[0].name.replace(/\.[^.]+$/, '') + '_덮개위치도포함.zip', mime: 'application/zip' }; });
+  }
+
   /* ---------- 창 ---------- */
   DM.openPlanExport = function (kind) {
     kind = kind === 'equip' ? 'equip' : 'defect';
@@ -341,9 +363,19 @@
       var prog = function (t) { status.textContent = t; }, key = scope + '|' + fmt;
       var got = cache[key] ? Promise.resolve(cache[key]) : build(kind, floorsOf(), fmt, prog).then(function (o) { cache[key] = o; return o; });
       got.then(function (out) {
-        if (action === 'share' && !native && !DM.fileOut.canShare(out)) throw new Error('이 기기에서는 공유를 쓸 수 없습니다. [저장]을 눌러 주세요.');
-        return DM.fileOut[action === 'share' ? 'share' : 'save'](out, prog).then(function (msg) {
-          status.textContent = (msg || '공유 창을 열었습니다.') + ' (' + ui.fmtBytes(out.blob.size) + ')'
+        var files = [out].concat(out.extra || []);
+        // 공유는 파일 하나만 넘길 수 있어서, 덮개위치도가 같이 있으면 ZIP 하나로 묶는다
+        var one = files.length > 1 && action === 'share' ? bundle(files) : Promise.resolve(null);
+        return one.then(function (z) {
+          var target = z || out;
+          if (action === 'share' && !native && !DM.fileOut.canShare(target)) throw new Error('이 기기에서는 공유를 쓸 수 없습니다. [저장]을 눌러 주세요.');
+          if (z || files.length === 1) return DM.fileOut[action === 'share' ? 'share' : 'save'](target, prog).then(function (msg) { return [msg, target.blob.size]; });
+          var msgs = [], size = 0; // 저장: 파일마다 따로
+          return files.reduce(function (pr, f) { return pr.then(function () { size += f.blob.size; return DM.fileOut.save(f, prog).then(function (m) { msgs.push(m); }); }); }, Promise.resolve())
+            .then(function () { return [msgs.join(' / ') + ' (덮개가 있는 층이 있어 덮개위치도도 따로 만들었습니다)', size]; });
+        }).then(function (r) {
+          var msg = r[0];
+          status.textContent = (msg || '공유 창을 열었습니다.') + ' (' + ui.fmtBytes(r[1]) + ')'
             + (out.total && out.vec < out.total ? ' · ' + (out.total - out.vec) + '개 층은 원본 PDF 가 없어 도면이 그림으로 들어갔습니다(18.31.0 전에 불러온 도면·그림 파일). 그 층 도면을 PDF 로 다시 불러오면 선명해집니다.' : '')
             + (out.uncal && out.uncal.length ? ' · 기준점 없는 층(' + out.uncal.join(', ') + ')은 도곽 기준이라 캐드에서 ALIGN 으로 맞춰 주세요.' : '');
         });
@@ -357,13 +389,14 @@
     var body = h('div', { class: 'exp-body' },
       h('p', null, K.title + ' — 도면 있는 층 ' + withPlan.length + '개 · 마킹 ' + total + '개'),
       h('p', { class: 'sub' }, '도면 원본 해상도에 화면과 같은 마킹(번호·색·지시선)을 그려 만듭니다. 위치 미지정 행은 빠집니다.'),
+      kind === 'defect' && coverFloors(withPlan).length ? h('p', { class: 'sub' }, '덮개가 있는 층(' + coverFloors(withPlan).join(', ') + ')이 있어 덮개위치도 파일을 하나 더 만듭니다(결함위치도에는 덮개를 넣지 않음).') : null,
       h('div', { class: 'exp-group' }, h('b', null, '범위'),
         withPlan.indexOf(cur) >= 0 ? radio('scope', 'cur', function () { return scope; }, function (v) { scope = v; }, '지금 층만 (' + cur + ')', '마킹 ' + cnt(cur) + '개') : null,
         radio('scope', 'all', function () { return scope; }, function (v) { scope = v; }, '도면 있는 모든 층 (' + withPlan.length + '개)', withPlan.join(', '))),
       h('div', { class: 'exp-group' }, h('b', null, '형식'),
         radio('fmt', 'pdf', function () { return fmt; }, function (v) { fmt = v; }, 'PDF (선명)', '층마다 한 쪽. 도면은 원본 PDF 그대로, 마킹은 도형으로 — 확대해도 깨끗합니다. 인쇄·보고서용'),
         radio('fmt', 'jpg', function () { return fmt; }, function (v) { fmt = v; }, '이미지 (JPG)', '층마다 그림 파일 하나. 여러 층이면 ZIP 으로 묶습니다'),
-        radio('fmt', 'dxf', function () { return fmt; }, function (v) { fmt = v; }, 'DXF (캐드, 마킹만)', kind === 'equip' ? '화살표·지시선·박스·장비 번호(R3 등)를 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함' : '번호 원·점·지시선·덮개를 캐드 선과 글자로(전경 표시는 빠짐). 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함')),
+        radio('fmt', 'dxf', function () { return fmt; }, function (v) { fmt = v; }, 'DXF (캐드, 마킹만)', kind === 'equip' ? '화살표·지시선·박스·장비 번호(R3 등)를 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함' : '번호 원·점·지시선을 캐드 선과 글자로(전경 표시는 빠짐, 덮개는 덮개위치도 DXF 로 따로). 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함')),
       calibBox(),
       status);
     // DXF 기준점: 층마다 도면 위 두 점 ↔ 캐드 좌표. 없으면 도곽 기준(캐드에서 ALIGN)
@@ -377,5 +410,5 @@
     }
     sh = ui.sheet(K.title + ' 내보내기', body, [h('button', { class: 'btn', onclick: function () { sh.close(); } }, '닫기'), bShare, bSave]);
   };
-  DM.planExport = { build: build, makePdf: makePdf }; // 테스트용
+  DM.planExport = { build: build, makePdf: makePdf, coverFloors: coverFloors }; // 테스트용
 })(window.DM = window.DM || {});

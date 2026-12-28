@@ -249,25 +249,25 @@
     });
   }
 
-  /* 전경 사진(18.26.0): ZIP 안 '전경' 폴더 = 전경-1.jpg … + 전경_목록.csv. 번호는 결함 사진번호와 따로. */
+  /* 전경 사진(18.26.0): ZIP 안 '전경' 폴더 = 전경 이름.jpg (이름이 없으면 전경1.jpg) … + 전경_목록.csv. 번호는 결함 사진번호와 따로. */
   var DIRS8 = ['→ 오른쪽', '↘ 오른쪽 아래', '↓ 아래', '↙ 왼쪽 아래', '← 왼쪽', '↖ 왼쪽 위', '↑ 위', '↗ 오른쪽 위'];
   function dirName(a) { return DIRS8[Math.round((((a % 360) + 360) % 360) / 45) % 8] + ' (도면에서)'; }
   function addViews(w, base, prog) {
     var vs = DM.views ? DM.views.all() : [];
     if (!vs.length) return Promise.resolve();
-    var dir = base + '/전경/', lines = [['전경 번호', '층', '찍은 방향', '메모', '사진 파일'].join(',')];
-    // 사진 여러 장(18.33.0): 한 장이면 전경-1.jpg, 여러 장이면 전경-1_1.jpg, 전경-1_2.jpg … / 목록은 사진 한 장에 한 줄
+    var dir = base + '/전경/', un = DM.views.uniqNames(vs), lines = [['번호', '전경 이름', '층', '찍은 방향', '메모', '사진 파일'].join(',')];
+    // 사진 여러 장(18.33.0): 한 장이면 기계실.jpg, 여러 장이면 기계실_1.jpg, 기계실_2.jpg … / 목록은 사진 한 장에 한 줄
     return vs.reduce(function (pr, v) {
       var ids = DM.views.photos(v), names = [];
       return ids.reduce(function (p2, pid, i) {
         return p2.then(function () { return DM.photos.blob(pid); }).then(function (b) {
           if (!b) return;
-          var name = '전경-' + v.no + (ids.length > 1 ? '_' + (i + 1) : '') + '.jpg';
+          var name = fileSafe(un[v.id]) + (ids.length > 1 ? '_' + (i + 1) : '') + '.jpg';
           w.add(dir + name, b); names.push(name);
         });
       }, pr).then(function () {
         (names.length ? names : ['(사진 없음)']).forEach(function (name) {
-          lines.push([DM.views.label(v.no), v.floor, dirName(v.a), v.memo || '', name].map(csvCell).join(','));
+          lines.push([v.no, un[v.id], v.floor, dirName(v.a), v.memo || '', name].map(csvCell).join(','));
         });
       });
     }, Promise.resolve()).then(function () {
@@ -431,10 +431,11 @@
     var body = h('div', { class: 'exp-body' },
       h('p', null, '결함 ' + list.length + '건 · 층 ' + Object.keys(floors).length + '개 · 현재 사진 ' + photos + '장' + (specials ? ' · ★ 특이결함 ' + specials + '건' : '')),
       specials ? h('p', { class: 'sub' }, 'ZIP 으로 내보내면 "특이결함" 폴더에 특이결함 목록(CSV, 메모 포함)과 녹음 파일이 따로 들어갑니다.') : null,
-      DM.views && DM.views.all().length ? h('p', { class: 'sub' }, 'ZIP 으로 내보내면 "전경" 폴더에 전경 ' + DM.views.all().length + '곳의 사진 ' + DM.views.all().reduce(function (s, v) { return s + v.photoIds.length; }, 0) + '장(전경-1.jpg, 여러 장이면 전경-1_1.jpg …)과 목록(CSV)이 들어갑니다.') : null,
+      DM.views && DM.views.all().length ? h('p', { class: 'sub' }, 'ZIP 으로 내보내면 "전경" 폴더에 전경 ' + DM.views.all().length + '곳의 사진 ' + DM.views.all().reduce(function (s, v) { return s + v.photoIds.length; }, 0) + '장(이름.jpg, 여러 장이면 이름_1.jpg …)과 목록(CSV)이 들어갑니다.') : null,
       h('p', { class: 'sub' }, '회사 결함표 양식(결함조사_기본틀.xlsm)에 채워 만듭니다. 서식·목록·매크로는 그대로이고, No 는 위치도 번호와 같습니다.'),
       opt('zip', '엑셀 + 사진 (ZIP)', '압축을 풀면 엑셀과 "사진" 폴더(사진번호.jpg)가 나옵니다. 엑셀의 사진 넣기 매크로에서 이 폴더를 고르면 사진첩이 만들어집니다.'),
       opt('xlsm', '엑셀만 (.xlsm)', '사진 없이 결함표만 빠르게 보냅니다.'),
+      DM.dataExport ? h('p', { class: 'sub' }, '보고서 프로그램용 자료(결함·장비·수량선정 전부 + 사진)는 ', h('button', { type: 'button', class: 'btn small', onclick: function () { sh.close(); DM.dataExport.open(); } }, '데이터 내보내기 (JSON + 사진)')) : null, // 2026-12-21
       status);
     sh = ui.sheet('엑셀 내보내기', body, [h('button', { class: 'btn', onclick: function () { sh.close(); } }, '닫기'), bShare, bSave]);
   };

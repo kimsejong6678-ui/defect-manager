@@ -189,18 +189,62 @@
         try { document.execCommand('copy'); done(); } catch (e) { ui.toast('복사하지 못했습니다.'); } ta.remove();
       }
     }
-    var drag = null;
+    /* 끌어서 범위 고르기 (마우스). 누른 채 표 가장자리나 그 밖으로 끌면 그쪽으로 저절로 스크롤되며 선택이 이어진다
+       (2026-12-11 사용자). 가장자리에서 멀리 끌수록 빠르게. 손가락은 끌면 화면 이동이라 해당 없음 */
+    var drag = null, EDGE = 18;
+    function viewBox() { // 머리글·행 번호 칸(고정)과 스크롤 막대를 뺀, 셀이 보이는 자리
+      var w = wrap.getBoundingClientRect(), L = w.left + wrap.clientLeft, T = w.top + wrap.clientTop, tb = table.getBoundingClientRect();
+      var st = tbody[0].children[0].getBoundingClientRect(), hb = (h2 || h1).lastChild.getBoundingClientRect();
+      return { l: Math.max(L, st.right), t: Math.max(T, hb.bottom), r: Math.min(L + wrap.clientWidth, tb.right, window.innerWidth), b: Math.min(T + wrap.clientHeight, tb.bottom, window.innerHeight) };
+    }
+    function dragTo() { // 지금 마우스 자리(밖이면 가장 가까운 보이는 셀)까지 고르기
+      var v = viewBox(), x = Math.max(v.l + 3, Math.min(v.r - 3, drag.x)), y = Math.max(v.t + 3, Math.min(v.b - 3, drag.y));
+      var p = cellOf({ target: document.elementFromPoint(x, y) || table }); if (!p || !xsel) return;
+      if (xsel.r1 !== p.r || xsel.c1 !== p.c) { xsel.r1 = p.r; xsel.c1 = p.c; paint(); }
+    }
+    function speed(pos, lo, hi, from) { // 1초에 움직일 px (+ 아래·오른쪽). 가장자리 안쪽에서 누르기 시작했으면 밖으로 나가야 움직임 (맨 아랫줄에서 옆으로 끌 때 안 밀리게)
+      var a = from < lo + EDGE ? lo : lo + EDGE, b = from > hi - EDGE ? hi : hi - EDGE;
+      var d = pos > b ? pos - b : pos < a ? pos - a : 0;
+      return d ? (d > 0 ? 1 : -1) * Math.min(1800, 160 + Math.abs(d) * 12) : 0;
+    }
+    function tick(now) {
+      if (!drag) return;
+      if (!table.isConnected) { dragEnd(); return; }
+      var dt = Math.min(50, now - (drag.t || now)) / 1000; drag.t = now;
+      if (drag.moved) {
+        var v = viewBox(), sx = wrap.scrollLeft, sy = wrap.scrollTop;
+        drag.fx += speed(drag.x, v.l, v.r, drag.x0) * dt; drag.fy += speed(drag.y, v.t, v.b, drag.y0) * dt;
+        var mx = Math.trunc(drag.fx), my = Math.trunc(drag.fy); drag.fx -= mx; drag.fy -= my;
+        if (mx) wrap.scrollLeft = sx + mx; if (my) wrap.scrollTop = sy + my;
+        if (wrap.scrollLeft !== sx || wrap.scrollTop !== sy) dragTo();
+      }
+      requestAnimationFrame(tick);
+    }
+    function dragMove(e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (!(e.buttons & 1)) { dragEnd(); return; } // 창 밖에서 손을 뗀 경우
+      drag.x = e.clientX; drag.y = e.clientY;
+      if (!drag.moved && Math.abs(drag.x - drag.x0) + Math.abs(drag.y - drag.y0) < 5) return; // 그냥 누른 것
+      if (!drag.moved) { drag.moved = true; try { table.setPointerCapture(e.pointerId); } catch (_) { /* 캡처 없이 진행 */ } } // 누르자마자 잡으면 두 번 누르기가 안 됨
+      dragTo();
+    }
+    function dragEnd() {
+      drag = null;
+      window.removeEventListener('pointermove', dragMove); window.removeEventListener('pointerup', dragEnd);
+      window.removeEventListener('pointercancel', dragEnd); window.removeEventListener('blur', dragEnd);
+    }
     table.addEventListener('pointerdown', function (e) {
       var p = cellOf(e); if (!p) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       pick(p.r, p.c, e.shiftKey);
-      drag = e.pointerType === 'mouse' ? p : null; // 손가락은 끌면 화면 이동 (손가락 범위 고르기 = 열 문자 누르기 · 키보드 Shift)
-      if (drag) window.addEventListener('pointerup', function () { drag = null; }, { once: true });
+      dragEnd();
+      if (e.pointerType === 'mouse') { // 손가락은 끌면 화면 이동 (손가락 범위 고르기 = 열 문자 누르기 · 키보드 Shift)
+        drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, fx: 0, fy: 0, t: 0, moved: false };
+        window.addEventListener('pointermove', dragMove); window.addEventListener('pointerup', dragEnd);
+        window.addEventListener('pointercancel', dragEnd); window.addEventListener('blur', dragEnd);
+        requestAnimationFrame(tick);
+      }
       table.focus({ preventScroll: true });
-    });
-    table.addEventListener('pointermove', function (e) {
-      if (!drag) return; var p = cellOf(e); if (!p) return;
-      if (xsel.r1 !== p.r || xsel.c1 !== p.c) { xsel.r1 = p.r; xsel.c1 = p.c; paint(); }
     });
     table.addEventListener('dblclick', function (e) { var p = cellOf(e); if (p) openEditor(rows[p.r].id); });
     table.addEventListener('keydown', function (e) {
@@ -240,6 +284,7 @@
     }));
     var s = ui.sheet('표시할 컬럼', [h('p', { class: 'sub' }, 'No는 항상 표시됩니다.'), list], [
       h('button', { class: 'btn', onclick: function () { Object.keys(boxes).forEach(function (k) { boxes[k].checked = true; }); } }, '모두 선택'),
+      h('button', { class: 'btn', onclick: function () { Object.keys(boxes).forEach(function (k) { boxes[k].checked = false; }); } }, '모두 해제'),
       h('button', { class: 'btn primary', onclick: ui.guard(function () {
         var keys = ['no'].concat(Object.keys(boxes).filter(function (k) { return boxes[k].checked; }));
         s.close(); return S.setVisibleColumns(keys);
@@ -248,9 +293,14 @@
 
   // remote(보조 기기): { row: 원본에서 받은 행, floors, onSave(patch) → Promise } — 같은 입력 화면으로 원본 기기의 행을 고친다
   // preset: 단계별 입력(quickDefect)에서 고른 값. 편집창에 미리 채워 두고, [저장]을 눌러야 반영된다
-  function openEditor(id, remote, preset) {
+  /* mode (2026-12-11 사용자 펜 1~4번): 위치도에서 마킹을 누르면 'view' = 내용 한 줄 + 사진(위 이전·아래 현재) + [내용 수정].
+     'edit' = 예전 전체 입력 창. 그 밖(컬럼 key, 예: 'width') = 그 칸만 고치는 창 (도면 아래 결함 줄의 칸을 누름, skin.js strip).
+     창 하나 안에서 바뀌고 고치던 값(d)은 이어진다. 창 요소의 __dm 으로 skin.js 가 다룬다 */
+  function openEditor(id, remote, preset, mode) {
     var src = remote ? remote.row : S.defects.find(function (d) { return d.id === id; });
     if (!src) return;
+    var onPlan = !remote && !preset && !!DM.activeTab && DM.activeTab() === 'plan';
+    mode = onPlan ? mode || 'view' : 'edit';
     var d = Object.assign({}, src, preset || {}), body = h('div', { class: 'form' }), sh;
     if (!(d.typeVer >= DM.TYPE_VER)) DM.migrateType(d); // 예전 행: 결함표 글자는 그대로 두고 새 값으로 옮김
     // 현장 전용 항목: 단계별 입력에서 [이 현장 목록에 추가] 한 것 + 이 창의 체크 → 저장할 때 현장 목록에
@@ -276,6 +326,24 @@
       sel.value = causeOwn ? '+입력' : (d.cause || DM.DEFAULT_CAUSE);
       return [h('label', { class: 'fld full' }, h('span', null, '발생원인'), sel), causeOwn ? field('발생원인 직접 입력', 'cause', { full: true }) : null];
     }
+    /* 부재 직접 입력 (2026-12-11 사용자: "직접입력 추가해줘 / 천장 말고 -도 동일하게 마지막 버튼으로"). 친 글자를 d.member 에 그대로 저장 —
+       출력·목록은 다른 부재와 똑같이 나온다. 현장 전용 항목 화면 키는 'member' */
+    function memberOpts() { return DM.withCustom(DM.memberOptions(d.location).concat('+입력'), DM.customList(custItems(), 'member')); }
+    var memberOwn = !!d.member && DM.MEMBERS.indexOf(d.member) < 0 && memberOpts().indexOf(d.member) < 0;
+    function memberField() {
+      var opts = memberOpts(); if (!memberOwn && d.member && opts.indexOf(d.member) < 0) opts.unshift(d.member);
+      var sel = h('select', { class: 'inp', onchange: function (e) {
+        var was = memberOwn ? '+입력' : d.member; memberOwn = e.target.value === '+입력';
+        d.member = memberOwn ? '' : e.target.value; if (!memberOwn) addOn.member = null;
+        if (was !== e.target.value) typeReset('member')();
+        build();
+        if (memberOwn) { var i = body.querySelector('[data-f="memberText"] input'); if (i) i.focus(); }
+      } }, opts.map(function (x) { return h('option', { value: x }, DM.optLabel(x)); }));
+      sel.value = memberOwn ? '+입력' : (d.member || '');
+      var txt = memberOwn ? field('부재 직접 입력', 'member', { full: true, live: true }) : null; if (txt) txt.setAttribute('data-f', 'memberText');
+      return [h('label', { class: 'fld', 'data-f': 'member' }, h('span', null, '부재'), sel), txt, memberOwn ? addChk('member', 'member') : null];
+    }
+    function fixMember() { if (memberOwn) d.member = String(d.member || '').trim() || src.member || ''; } // 비워 두고 저장하면 원래 부재 그대로
     // 부재·구분·기본 결함을 바꾸면 그 아래 고른 값을 비운다
     function typeReset(level) {
       return function () {
@@ -308,48 +376,53 @@
         // 선택지에 없는 기존 값(가져온 데이터 등)은 맨 앞에 넣어 그대로 보이게 한다
         var opts = o.options.slice(), v = d[key] == null ? '' : String(d[key]);
         if (v && opts.indexOf(v) < 0) opts.unshift(v);
-        ctl = h('select', { class: 'inp', value: v, onchange: function (e) { var was = d[key]; d[key] = e.target.value; if (o.onset && was !== d[key]) o.onset(); if (o.rebuild) build(); } },
+        ctl = h('select', { class: 'inp', value: v, onchange: function (e) { var was = d[key]; d[key] = e.target.value; if (o.onset && was !== d[key]) o.onset(); if (o.rebuild) build(); else liveColor(); } },
           opts.map(function (x) { return h('option', { value: x }, DM.optLabel(x)); }));
       } else if (o.num) {
         // 폭·길이·수량: 치는 대로 1,000 처럼 쉼표, 키패드 [다음]으로 다음 칸, 수량에서 [완료]
         ctl = DM.numInput(h('input', { class: 'inp', type: 'text', value: d[key] == null ? '' : d[key], placeholder: o.ph || '' }), {
-          last: !o.next,
-          next: o.next ? function () { return body.querySelector('input[data-k="' + o.next + '"]'); } : null,
-          onValue: function (v) { d[key] = v; if (o.live) liveColor(); },
+          last: !o.next || mode !== 'edit', pad: mode !== 'edit' || document.documentElement.getAttribute('data-dev') !== 'pc', // PC 의 전체 편집은 키보드로 (키패드 자리만큼 스크롤이 생김)
+          next: o.next && mode === 'edit' ? function () { return body.querySelector('input[data-k="' + o.next + '"]'); } : null,
+          onValue: function (v) { d[key] = v; liveColor(); },
         });
         ctl.setAttribute('data-k', key);
       } else {
-        ctl = h('input', { class: 'inp', type: 'text', value: d[key] == null ? '' : d[key], inputmode: 'text', placeholder: o.ph || '', oninput: function (e) { d[key] = e.target.value; if (o.live) liveColor(); } });
+        ctl = h('input', { class: 'inp', type: 'text', value: d[key] == null ? '' : d[key], inputmode: 'text', placeholder: o.ph || '', oninput: function (e) { d[key] = e.target.value; if (o.live) liveColor(); else tell(); } });
       }
-      return h('label', { class: 'fld' + (o.full ? ' full' : '') }, h('span', null, label), ctl);
+      return h('label', { class: 'fld' + (o.full ? ' full' : ''), 'data-f': key }, h('span', null, label), ctl);
     }
     var headEl = null, colorEl = null;
     function rowHead() {
       return h('div', { class: 'row-head' },
         h('span', { class: 'badge big', style: { background: DM.markColor(d, lgOf()), color: DM.textOn(DM.markColor(d, lgOf())) } }, String(d.no)),
-        h('div', null, h('b', null, d.typeShape || '(유형 미입력)'), h('div', { class: 'sub' }, '마킹 색: ' + DM.markColorName(d, lgOf()) + ' · 위치도: ' + (typeof d.x === 'number' ? '지정됨' : '미지정') + ' · 번호는 저장 시 층별로 자동 정리됩니다')));
+        h('div', null, h('b', { class: 'dv-sum' }, summary(d)), typeof d.x === 'number' ? null : h('div', { class: 'sub' }, '위치도에 위치 미지정')));
     }
     // 폭을 입력하는 동안에도 자동 마킹 색(머리 배지·색 칩)을 바로 바꾼다 (입력칸은 그대로 두어 글자 입력이 끊기지 않게)
     function liveColor() {
-      if (!headEl || !colorEl) return;
+      if (!headEl) return;
       DM.refreshType(d);
-      var nh = rowHead(), nc = colorRow();
-      headEl.replaceWith(nh); colorEl.replaceWith(nc); headEl = nh; colorEl = nc;
+      var nh = rowHead(); headEl.replaceWith(nh); headEl = nh;
+      if (colorEl) { var nc = colorRow(); colorEl.replaceWith(nc); colorEl = nc; }
+      tell();
     }
+    // 바뀐 것을 화면(도면 아래 결함 줄)에 알림
+    function tell(kind) { if (sh) document.dispatchEvent(new CustomEvent('dm-editor', { detail: { back: sh.box.parentNode, kind: kind || 'value' } })); }
     function build() {
       DM.refreshType(d);
       var f = field;
       body.textContent = '';
-      headEl = rowHead();
+      headEl = rowHead(); colorEl = null;
       body.appendChild(headEl);
-      var g = h('div', { class: 'grid' });
-      [
+      body.classList.toggle('dv', mode === 'view');
+      if (mode === 'view') { viewBody(); tell(); return; }
+      var g = h('div', { class: 'grid' }), typeF = [], all = mode === 'edit';
+      var fields = [
         f('층', 'floor', { options: remote ? remote.floors : S.project.floors }), f('위치', 'location', { options: DM.LOCATIONS, rebuild: true, onset: function () {
-          if (DM.memberOptions(d.location).indexOf(d.member) < 0) { d.member = DM.memberOptions(d.location)[0]; typeReset('member')(); }
+          if (!memberOwn && memberOpts().indexOf(d.member) < 0) { d.member = DM.memberOptions(d.location)[0]; typeReset('member')(); }
           else if (DM.isNS(d) && DM.nsOptions(d.location).indexOf(d.nonStructSub) < 0) typeReset('member')();
           else if (d.defectType === '마감재') typeReset('base')();
         } }),
-        f('부재', 'member', { options: DM.memberOptions(d.location), rebuild: true, onset: typeReset('member') }),
+        memberField(),
         DM.isNS(d) ? f('비구조요소 구분', 'nonStructSub', { options: DM.nsOptions(d.location), rebuild: true, onset: typeReset('ns') }) : null,
         DM.isNS(d) && d.nonStructSub === '+입력' ? f('구분 직접 입력', 'customType', { full: true, live: true }) : null,
         DM.isNS(d) && d.nonStructSub === '+입력' ? addChk('customType', 'ns') : null,
@@ -366,13 +439,35 @@
         f('진행상황', 'progress', { options: DM.PROGRESS, rebuild: true }), f('누수여부', 'leak', { options: DM.LEAK, rebuild: true }),
         causeField(), f('열번호', 'gridCol'), f('기존 No', 'origNo'),
         f('비고', 'remark', { full: true }),
-      ].forEach(function add(x) { if (Array.isArray(x)) x.forEach(add); else if (x) g.appendChild(x); });
+      ];
+      // 한 칸만: 순서 = 층, 위치, 부재, (유형 10칸), 폭, 길이, 수량, 진행, 누수, 원인, 열번호, 기존 No, 비고
+      if (!all) {
+        var tail = ['width', 'length', 'qty', 'progress', 'leak', 'cause', 'gridCol', 'origNo', 'remark'], at = ['floor', 'location', 'member'].indexOf(mode), n0 = fields.length - tail.length;
+        fields = mode === 'typeShape' ? fields.slice(3, n0) : at >= 0 ? [fields[at]] : [fields[n0 + tail.indexOf(mode)]];
+      }
+      fields.forEach(function add(x) { if (Array.isArray(x)) x.forEach(add); else if (x) g.appendChild(x); });
       body.appendChild(g);
-      colorEl = colorRow();
-      body.appendChild(colorEl);
+      if (!all) { body.classList.add('dv-one'); tell(); return; }
+      body.classList.remove('dv-one');
+      body.classList.toggle('dv-full', onPlan); // 위치도: 스크롤이 덜 생기게 촘촘히, 사진은 보기 창에서
+      if (!onPlan) {
       body.appendChild(h('p', { class: 'sub' }, '사진번호: ' + (d.photoNo || '-') + ' (현재 사진이 있는 행만 건물 전체 1, 2, 3… 자동)'));
       body.appendChild(remote ? h('p', { class: 'sub' }, '사진은 촬영 화면의 [촬영]·[갤러리]로 보내세요.') : photoBlock());
+      }
       if (!remote && DM.audio) body.appendChild(DM.audio.block(d, build, function () { return !!(sh && document.body.contains(sh.box)); }));
+      // 마킹 색은 맨 아래 (2026-12-15 사용자: "녹음 메모랑 마킹 색 기능 순서 바꿔줘 마킹색이 제일 아래로 가게")
+      colorEl = colorRow();
+      body.appendChild(colorEl);
+      tell();
+    }
+    // 보기: 사진 두 장(위 이전 · 아래 현재) + 좁은 화면(폰)에서는 결함 줄도 여기
+    function viewBody() {
+      body.classList.remove('dv-one', 'dv-full');
+      body.appendChild(photoBlock(true));
+      if (DM.isSpecial(d)) body.appendChild(h('div', { class: 'dv-memo' }, '★ 특이결함' + ((d.audioIds || []).length ? ' · 녹음 ' + d.audioIds.length + '개' : '') + (String(d.memo || '').trim() ? ' · ' + d.memo : '')));
+      body.appendChild(h('div', { class: 'dv-cells' }, cellsOf(d).filter(function (c) { return c.edit && c.edit !== 'view'; }).map(function (c) {
+        return h('button', { type: 'button', class: 'dv-cell', onclick: function () { setMode(c.edit); } }, h('span', null, c.label), h('b', null, c.text || '-'));
+      })));
     }
     // 마킹 색: 자동(결함 유형 범례색) 또는 도면 범례에서 인식한 색 중 하나
     function lgOf() { return (remote ? remote.legend : S.project.settings.planLegend) || []; }
@@ -396,14 +491,25 @@
       return S.attachPhoto(d.id, file, key === 'oldPhotoId' ? 'old' : 'new', fromRemote ? { remote: true } : null).then(function (x) {
         d[key] = x[key];
         if (key === 'newPhotoId') { d.photoNo = x.photoNo; d.fileName = x.fileName; }
+        if (base) [key, 'photoNo', 'fileName'].forEach(function (k) { base[k] = JSON.stringify(d[k]); }); // 사진은 바로 저장되므로 '고친 것' 이 아님
         build();
       });
+    }
+    function dropPhoto(key) { // 보기 창의 [삭제]: 바로 저장
+      var p = {}; p[key] = null;
+      return ui.guard(function () {
+        return S.updateDefect(d.id, p).then(function () {
+          var cur = S.defects.find(function (x) { return x.id === d.id; }) || {};
+          [key, 'photoNo', 'fileName'].forEach(function (k) { d[k] = cur[k]; base[k] = JSON.stringify(d[k]); orig[k] = cur[k]; });
+          build();
+        });
+      })();
     }
     function askReplace(key) {
       if (!d[key]) return Promise.resolve(true);
       return ui.confirm(SLOT_NAME[key] + '을 교체하시겠습니까? 지금 있는 ' + SLOT_NAME[key] + '은 이 행에서 빠집니다.', '교체');
     }
-    function photoBlock() {
+    function photoBlock(view) {
       var target = 'newPhotoId';
       var cam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'hidden', onchange: pick }),
         gal = h('input', { type: 'file', accept: 'image/*', class: 'hidden', onchange: pick });
@@ -416,11 +522,23 @@
       function choose(key, input) { askReplace(key).then(function (ok) { if (ok) { target = key; input.click(); } }); }
       function slot(key) {
         var has = !!d[key], isNew = key === 'newPhotoId';
+        if (view) {
+          var im = has ? h('img', { class: 'dv-img', alt: 'No.' + d.no + ' ' + SLOT_NAME[key] }) : null;
+          if (im) DM.photos.url(d[key], false).then(function (u) { if (u) im.src = u; });
+          return h('div', { class: 'dv-slot' },
+            h('div', { class: 'dv-sh' }, h('b', null, SLOT_NAME[key]), h('span', { class: 'sp' }),
+              isNew ? h('button', { type: 'button', class: 'btn small dv-cam', onclick: function () { choose(key, cam); } }, '촬영') : null, // 이전 사진은 촬영 없음 (2026-12-11 사용자)
+              h('button', { type: 'button', class: 'btn small', onclick: function () { choose(key, gal); } }, has ? '바꾸기' : '사진 넣기'),
+              has ? h('button', { type: 'button', class: 'btn small danger', onclick: function () {
+                ui.confirm(SLOT_NAME[key] + '을 이 행에서 뺄까요? (실행 취소 가능)', '빼기', true).then(function (ok) { if (ok) dropPhoto(key); });
+              } }, '삭제') : null),
+            has ? h('div', { class: 'dv-ph', role: 'button', title: '눌러서 크게 보기', onclick: function () { ui.lightbox(d[key]); } }, im) : h('div', { class: 'dv-ph none' }, '사진 없음'));
+        }
         return h('div', { class: 'ph-slot' },
           h('div', { class: 'sub' }, SLOT_NAME[key] + (isNew ? '' : ' (전회차 조사)')),
           has ? h('div', { class: 'ph-img', onclick: function () { ui.lightbox(d[key]); } }, ui.thumb(d[key], 'thumb lg')) : h('div', { class: 'ph-none' }, '없음'),
           h('div', { class: 'ph-slot-acts' },
-            h('button', { class: 'btn small' + (isNew ? ' primary' : ''), onclick: function () { choose(key, cam); } }, '촬영'),
+            isNew ? h('button', { class: 'btn small primary', onclick: function () { choose(key, cam); } }, '촬영') : null,
             h('button', { class: 'btn small', onclick: function () { choose(key, gal); } }, '갤러리'),
             has ? h('button', { class: 'btn small danger', onclick: function () {
               ui.confirm(SLOT_NAME[key] + '을 이 행에서 뺄까요? (저장을 눌러야 반영)', '빼기', true).then(function (ok) { if (ok) { d[key] = null; build(); } });
@@ -437,6 +555,7 @@
             : '카메라 폰으로 찍어 바로 받으려면 연결을 켜세요.'),
           cs.on ? null : h('button', { class: 'btn small primary', onclick: function () { after(DM.cam.start()); } }, '카메라 폰 연결 켜기'));
       }
+      if (view) return h('div', { class: 'dv-photos' }, cam, gal, slot('oldPhotoId'), slot('newPhotoId'));
       return h('div', { class: 'photos' }, camBar, cam, gal,
         h('div', { class: 'ph-row' }, slot('oldPhotoId'), slot('newPhotoId')));
     }
@@ -460,21 +579,26 @@
       sh = ui.sheet('결함 내용 입력 → 원본 기기', body, [
         h('button', { class: 'btn', onclick: function () { sh.cancel(); } }, '취소'),
         h('button', { class: 'btn primary grow', onclick: ui.guard(function () {
-          var patch = {};
+          var patch = {}; fixMember();
           Object.keys(d).forEach(function (k) { if (JSON.stringify(d[k]) !== JSON.stringify(src[k])) patch[k] = d[k]; });
           var adds = takeAdds(); if (adds.length) patch._addCustom = adds; // 원본 기기가 현장 목록에 넣는다
           if (!Object.keys(patch).length) { sh.close(); return; }
           return Promise.resolve(remote.onSave(patch)).then(function () { sh.close(); });
         }) }, '원본에 저장')], preset ? function () { askDrop(id, remote); } : null, { side: true });
+      ui.keypad(sh.box);
       return;
     }
     if (DM.photoIn) DM.photoIn.setTarget(liveTarget);
     build();
+    var base = {}; // 열었을 때 값 ('고친 것' 판단용)
+    function rebase() { Object.keys(d).forEach(function (k) { base[k] = JSON.stringify(d[k]); }); }
+    rebase();
+    function dirty() { return Object.keys(d).some(function (k) { return JSON.stringify(d[k]) !== base[k]; }) || Object.keys(addOn).some(function (k) { return addOn[k]; }); }
     // 이 편집창에서 실제로 바꾼 칸만 저장한다. 편집창이 열려 있는 동안 다른 곳(보조 기기 사진·위치도 이동 등)에서
     // 바뀐 칸을 편집창을 열 때의 옛 값으로 덮어쓰지 않게.
     var orig = JSON.parse(JSON.stringify(src));
-    function save() {
-      var patch = {};
+    function save(leave) { // leave: 저장 뒤 다른 곳으로 감 (보기 창으로 안 돌아옴)
+      var patch = {}; leave = leave === true || !onPlan || sh.box.parentNode.__dmLeave; fixMember();
       Object.keys(d).forEach(function (k) {
         if (['id', 'projectId', 'no', 'seq', 'createdAt', 'updatedAt'].indexOf(k) >= 0) return;
         if (JSON.stringify(d[k]) !== JSON.stringify(orig[k])) patch[k] = d[k];
@@ -484,29 +608,75 @@
       return S.addCustomItems(adds).then(function () {
         if (!Object.keys(patch).length) return;
         return S.updateDefect(d.id, patch);
-      });
+      }).then(function () { if (!leave) backToView(); });
+    }
+    function backToView() {
+      var cur = S.defects.find(function (x) { return x.id === d.id; });
+      if (cur && cur.floor === S.project.activeFloor && DM.activeTab() === 'plan' && !document.querySelector('.sheet-back')) DM.openDefectEditor(d.id);
     }
     // 대조 버튼: 결함표에서 열었으면 위치도로, 위치도에서 열었으면 결함표로 (편집 내용은 저장 후 이동)
     var inPlan = DM.activeTab && DM.activeTab() === 'plan', placed = typeof src.x === 'number' && typeof src.y === 'number';
     var jump = inPlan
-      ? h('button', { class: 'btn', onclick: ui.guard(function () { return save().then(function () { return DM.showDefect(d.id, 'sheet'); }); }) }, '결함표에서 보기')
+      ? h('button', { class: 'btn', onclick: ui.guard(function () { return save(true).then(function () { return DM.showDefect(d.id, 'sheet'); }); }) }, '결함표에서 보기')
       : h('button', { class: 'btn', onclick: ui.guard(function () {
-        return save().then(function () {
+        return save(true).then(function () {
           var cur = S.defects.find(function (x) { return x.id === d.id; }); // 저장 뒤 상태 (층을 바꾸면 위치 미지정이 된다)
           return DM.showDefect(d.id, 'plan', { place: !(cur && hasXY(cur)) });
         });
       }) }, placed ? '위치도에서 보기' : '위치도에서 위치 지정');
     // 위치도에서 연 결함: 범위 마킹으로 그리기 / 범위 다시 그리기 (그리기 화면에서 그냥 누르면 점 마킹으로)
     var areaBtn = inPlan && placed && DM.plan && DM.plan.startArea ? h('button', { class: 'btn', onclick: ui.guard(function () {
-      return save().then(function () { DM.plan.startArea(d.id); });
-    }) }, src.area && src.area.length >= 3 ? '범위 다시 그리기' : '범위로 그리기') : null;
-    sh = ui.sheet('결함 편집', body, [
-      h('button', { class: 'btn danger', onclick: ui.guard(function () {
+      return save(true).then(function () { DM.plan.startArea(d.id); });
+    }) }, DM.planCore.hasArea(src) ? '범위 다시' : '범위로') : null;
+    var lineBtn = areaBtn ? h('button', { class: 'btn', title: '선 마킹으로 그리기', onclick: ui.guard(function () {
+      return save(true).then(function () { DM.plan.startArea(d.id, true); });
+    }) }, DM.planCore.hasLine(src) ? '선 다시' : '선으로') : null;
+    if (areaBtn) areaBtn.title = '범위 마킹으로 그리기';
+    var delBtn = h('button', { class: 'btn danger', onclick: ui.guard(function () {
         return ui.confirm('이 결함 행을 삭제할까요? (실행 취소 가능)', '삭제', true).then(function (ok) { if (ok) { sh.close(); return S.removeDefects([d.id]); } });
-      }) }, '삭제'),
-      areaBtn,
-      jump,
-      h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')], preset ? function () { askDrop(id); } : null, { side: true });
+      }) }, '삭제');
+    var saveB = h('button', { class: 'btn primary grow', onclick: ui.guard(function () { return save(); }) }, '저장');
+    function foot() {
+      if (mode === 'view') return [jump, h('button', { class: 'btn primary grow dv-go', onclick: function () { setMode('edit'); } }, '내용 수정')];
+      if (mode !== 'edit') return [h('button', { class: 'btn', onclick: function () { sh.close(); backToView(); } }, '취소'), saveB];
+      return onPlan ? [delBtn, areaBtn, lineBtn, saveB] : [delBtn, areaBtn, lineBtn, jump, saveB];
+    }
+    function title() { return mode === 'view' ? '결함 내용' : mode === 'edit' ? '결함 편집' : DM.COLUMNS.find(function (c) { return c.key === mode; }).label + ' 수정'; }
+    var fromView = mode === 'view'; // 보기에서 들어왔으면 ESC·뒤로가기는 보기로 (skin.js stepBack)
+    function setMode(m) {
+      if (!m || m === mode) return;
+      var clean = !dirty(); mode = m; if (m === 'view') fromView = true; build(); if (clean) rebase(); // 녹음·메모 칸 등이 빈 값을 채워 넣는 것은 고친 게 아님
+      sh.box.querySelector('.sheet-head b').textContent = title();
+      var ft = sh.box.querySelector('.sheet-foot'); ft.textContent = ''; foot().forEach(function (b) { if (b) ft.appendChild(b); });
+      sh.box.querySelector('.sheet-body').scrollTop = 0;
+      tell('mode'); focusOne();
+    }
+    var padSync = null;
+    function focusOne() {
+      if (mode === 'view' || mode === 'edit') { if (padSync) padSync(); return; }
+      var i = body.querySelector('.grid input:not([type=checkbox]),.grid select'); if (i) { i.focus(); if (i.select) i.select(); }
+      if (padSync) padSync();
+    }
+    body.addEventListener('keydown', function (e) { // 한 칸 창: Enter = 저장
+      if (e.key !== 'Enter' || e.isComposing || mode === 'view' || mode === 'edit' || !e.target.matches('input:not([type=checkbox])')) return;
+      e.preventDefault(); e.stopPropagation(); saveB.click();
+    }, true);
+    sh = ui.sheet(title(), body, foot(), preset ? function () { askDrop(id); } : null, { side: true });
+    padSync = ui.keypad(sh.box);
+    sh.box.parentNode.__dm = { id: id, row: d, mode: function () { return mode; }, setMode: setMode, dirty: dirty, canBack: function () { return fromView && mode !== 'view'; } };
+    focusOne();
+  }
+  // 결함 한 줄 글: 천장 슬래브 균열 0.3x1000 3EA 흔적있음 (2026-12-11 사용자 예시)
+  function summary(d) {
+    function t(v) { v = String(v == null ? '' : v).trim(); return v === '-' || v === '없음' ? '' : v; }
+    var w = DM.commaNum(t(d.width)), l = DM.commaNum(t(d.length)), q = DM.commaNum(t(d.qty)), pr = t(d.progress), ty = t(d.typeShape); // 숫자는 세 자리마다 쉼표: 0.3x1,500 (2026-12-15 사용자: "결함 탭이랑 장비 탭 둘 다 3자리마다 끊어줘")
+    return [t(d.location), t(d.member), ty || '(유형 미입력)', w && l ? w + 'x' + l : w ? '폭 ' + w : l ? '길이 ' + l : '', q && q !== '0' ? q + 'EA' : '', t(d.leak), pr && ty.indexOf(pr) < 0 ? pr : ''].filter(Boolean).join(' ');
+  }
+  // 결함조사지의 한 줄 (보이는 칸·순서 그대로). edit: 누르면 바뀔 창 (사진 칸은 보기, No 는 없음)
+  function cellsOf(d) {
+    return DM.COLUMNS.filter(function (c) { return c.key === 'no'; }).concat(visibleCols().filter(function (c) { return c.key !== 'no'; })).map(function (c) {
+      return { key: c.key, label: c.label, text: cellText(d, c.key), edit: c.key === 'no' ? '' : /^(photoNo|fileName|folderName)$/.test(c.key) ? 'view' : c.key };
+    });
   }
 
   /* 단계별 입력: 마킹을 찍은 직후 위치 → 부재 → (비구조요소 구분) → 결함 유형 → 유형 세부 → 폭·길이·수량 → 누수여부·진행상황을
@@ -546,13 +716,15 @@
     };
     var fromList = {}, addList = []; // 현장 전용 항목: 구분·기본 결함을 목록에서 골랐는지 / [이 현장 목록에 추가] 한 글자
     function ci() { return remote ? remote.customItems : (S.project && S.project.settings.customItems); }
+    var memberOwn = false; // 부재 직접 입력을 골랐는지
     function val(k) { return k in v ? v[k] : src[k]; }
     function now() { return Object.assign({}, src, v); }
     function steps() {
       var c = now(), list = [
         { key: 'location', label: '위치', options: ['천장'].concat(DM.LOCATIONS.filter(function (o) { return o !== '천장'; })) }, // 빠른 입력: 천장 왼쪽, - 오른쪽 (사용자 요청)
-        { key: 'member', label: '부재', options: DM.memberOptions(c.location) },
+        { key: 'member', label: '부재', options: DM.withCustom(DM.memberOptions(c.location).concat('+입력'), DM.customList(ci(), 'member')) },
       ];
+      if (memberOwn) list.push({ key: 'member', label: '부재 직접 입력', text: true, need: true, ck: 'member' });
       if (DM.isNS(c)) {
         list.push({ key: 'nonStructSub', label: '비구조요소 구분', options: DM.nsOptions(c.location), cust: DM.customList(ci(), 'ns') });
         if (c.nonStructSub === '+입력' && !fromList.nonStructSub) list.push({ key: 'customType', label: '구분 직접 입력', text: true, ck: 'ns' });
@@ -580,7 +752,7 @@
       var first = !(key in v), was = val(key);
       v[key] = o;
       if (key === 'nonStructSub' || key === 'defectType') delete fromList[key];
-      if (key === 'location' && DM.memberOptions(o).indexOf(val('member')) < 0) { delete v.member; }
+      if (key === 'location' && !memberOwn && DM.memberOptions(o).concat(DM.customList(ci(), 'member')).indexOf(val('member')) < 0) { delete v.member; }
       if (key === 'member' || key === 'nonStructSub' || key === 'defectType' || key === 'location') {
         if (first || was !== o) {
           if (key === 'member') v.nonStructSub = DM.isNS(now()) ? '' : '없음';
@@ -592,7 +764,7 @@
       if (key === 'nonStructSub' && o === '이질접합부 이격' && !val('width')) v.width = '-';
       if ((key === 'defectType' || key === 'defectSub') && /누수/.test(o) && (!val('leak') || val('leak') === '-')) v.leak = '흔적있음';
     }
-    function full() { if (cur) cur.close(); openEditor(id, remote, addList.length ? Object.assign({}, v, { _addCustom: addList.slice() }) : v); }
+    function full() { if (memberOwn && !String(v.member || '').trim()) delete v.member; if (cur) cur.close(); openEditor(id, remote, addList.length ? Object.assign({}, v, { _addCustom: addList.slice() }) : v); }
     function show(i) {
       var list = steps(), st = list[i];
       if (!st) { full(); return; }
@@ -631,12 +803,13 @@
             } }, '★ ' + o);
             cbtn.push(cb); return cb;
           }
-          var on = (st.key in v || st.key === 'location') && String(val(st.key) || '') === o
+          var on = st.key === 'member' && memberOwn ? o === '+입력' : (st.key in v || st.key === 'location') && String(val(st.key) || '') === o
             || st.key === 'defectSub' && DM.splitSub(val(st.key)).indexOf(o) >= 0;
           return h('button', { type: 'button', class: 'btn qk-opt' + (on ? ' on' : ''), onclick: function () {
-            pick(st.key, o);
+            if (st.key === 'member' && o === '+입력') { if (!memberOwn) { pick('member', ''); memberOwn = true; } }
+            else { if (st.key === 'member') memberOwn = false; pick(st.key, o); }
             go(i + 1);
-          } }, DM.optLabel(o));
+          } }, (st.key === 'member' && o !== '+입력' && DM.MEMBERS.indexOf(o) < 0 ? '★ ' : '') + DM.optLabel(o));
         })));
         if (cbtn.length) st.custNext = function () {
           if (!csel.length) { ui.toast('★ 현장 전용 항목을 고르거나, 다른 버튼을 누르세요.'); return; }
@@ -647,6 +820,7 @@
         var ti = h('input', { class: 'inp', type: 'text', value: val(st.key) || '', placeholder: st.label, onkeydown: function (e) { if (e.key === 'Enter') st.textNext(); } });
         var addCb = h('input', { type: 'checkbox' });
         st.textNext = function () {
+          if (st.need && !ti.value.trim()) { ui.toast(st.label.replace(/ 직접 입력$/, '') + '를 입력해 주세요.'); ti.focus(); return; }
           v[st.key] = ti.value.trim();
           if (addCb.checked && v[st.key]) addList.push({ k: st.ck, t: v[st.key] });
           go(i + 1);
@@ -672,7 +846,7 @@
         // 키패드 [다음]: 폭 → 길이 → 수량, 수량에서 [완료] = 다음 단계(전체 입력창)
         var mkIn = function (k, label, ph, next) {
           ins[k] = DM.numInput(h('input', { class: 'inp', type: 'text', value: val(k) || '', placeholder: ph }), {
-            last: !next, next: next ? function () { return ins[next]; } : null, onDone: function () { done(); },
+            last: !next, next: next ? function () { return ins[next]; } : null, pad: true, onDone: function () { done(); },
           });
           return h('label', { class: 'fld' }, h('span', null, label), ins[k]);
         };
@@ -692,6 +866,7 @@
       ].filter(Boolean);
       // [닫기]·뒤로가기·바깥 누름 = 입력 그만두기 → 방금 찍은 마킹을 지울지 묻는다
       cur = ui.sheet('새 결함 입력 ' + (i + 1) + '/' + list.length + ' · ' + st.label, body, foot, function () { askDrop(id, remote); }, { side: true });
+      if (st.size) { cur.box.classList.add('kp-fill'); ui.keypad(cur.box, true); }
       if (quickTarget && DM.photoIn) DM.photoIn.setTarget(quickTarget); // 폰 화면에 이 번호
     }
     show(0);
@@ -709,5 +884,6 @@
 
   DM.registerTab({ id: 'sheet', label: '결함조사지', order: 3, render: render });
   DM.quickDefect = quickDefect; // 위치도에서 새 마킹을 찍은 직후 (보조 기기도)
+  DM.defectCells = cellsOf;
   DM.openDefectEditor = openEditor; // 위치도 탭에서 마커를 누를 때 같은 편집창을 쓴다
 })(window.DM = window.DM || {});

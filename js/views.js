@@ -30,6 +30,15 @@
     return out;
   }
   function label(no) { return '전경-' + no; }
+  // 보이는 이름 (18.42.0): 직접 적은 이름(예: 기계실), 없으면 전경1
+  function name(w) { return String((w && w.name) || '').trim() || '전경' + w.no; }
+  // 파일 이름용: 같은 이름이 둘 이상이면 기계실(1), 기계실(2) …
+  function uniqNames(vs) {
+    var n = {}, i = {}, out = {};
+    vs.forEach(function (w) { var k = name(w); n[k] = (n[k] || 0) + 1; });
+    vs.forEach(function (w) { var k = name(w); i[k] = (i[k] || 0) + 1; out[w.id] = n[k] > 1 ? k + '(' + i[k] + ')' : k; });
+    return out;
+  }
   // 그 전경의 사진 id 목록 (예전 한 장짜리 photoId 도 읽는다)
   function photos(w) { return (w && w.photoIds) ? w.photoIds.slice() : (w && w.photoId ? [w.photoId] : []); }
   function find(id) { var a = all().find(function (w) { return w.id === id; }); return a || null; }
@@ -203,5 +212,5 @@
       h('button', { class: 'btn primary grow', onclick: ui.guard(save) }, '저장')], null, { side: true });
   }
 
-  DM.views = { color: color, list: list, all: all, photos: photos, numbers: numbers, label: label, find: find, draw: draw, drawOn: drawOn, add: add, update: update, remove: remove, open: open };
+  DM.views = { color: color, list: list, all: all, photos: photos, numbers: numbers, label: label, name: name, uniqNames: uniqNames, find: find, draw: draw, drawOn: drawOn, add: add, update: update, remove: remove, open: open };
 })(window.DM = window.DM || {});
