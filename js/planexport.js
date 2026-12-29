@@ -44,7 +44,7 @@
   // 한 층: 도면 + 마킹 → JPG Blob { blob, w, h }
   function renderFloor(kind, floor) {
     var K = KIND[kind], imgId = K.plan(floor);
-    return Promise.all([DM.photos.blob(imgId), DM.db.get('images', imgId)]).then(function (r) {
+    return Promise.all([DM.photos.blob(imgId), DM.db.get('images', imgId), K.prep && K.prep(floor)]).then(function (r) {
       if (!r[0]) throw new Error(floor + ' 도면 그림을 찾지 못했습니다.');
       return loadImg(r[0]).then(function (o) {
         var img = o.img, W = img.naturalWidth, H = img.naturalHeight;
@@ -250,7 +250,7 @@
     }
     function addFloor(floor) {
       var imgId = K.plan(floor), srcId = K.src(floor);
-      return DM.db.get('images', imgId).then(function (rec) {
+      return Promise.resolve(K.prep && K.prep(floor)).then(function () { return DM.db.get('images', imgId); }).then(function (rec) {
         if (!rec) throw new Error(floor + ' 도면 그림을 찾지 못했습니다.');
         var W = rec.w, H = rec.h, vt = rec.source && rec.source.vt;
         var needImg = rec.frameV !== DM.planCore.FRAME_V; // 도곽을 지금 방식으로 계산한 적 없으면 그림을 읽어 계산
@@ -291,6 +291,25 @@
   function coverFloors(floors) { return floors.filter(function (f) { return DM.planCore.coversOf(f).length > 0; }); }
   /* floors 를 차례로 그려 { blob, name, mime, extra:[{ blob, name, mime }] } (prog: 진행 글)
      결함위치도는 덮개가 있는 층이 있으면 '덮개위치도' 파일을 extra 로 하나 더 만든다(18.40.0, PDF·JPG·DXF 모두) */
+  // 변형·벽 조사위치도 (2026-12-28): 받은 도면처럼 종류마다 파일 하나. 그 종류 마킹이 있는 층만
+  var SETS = { deform: ['sag', 'settle', 'tilt'], mwall: ['mwall'] };
+  function buildSet(kinds, floors, fmt, prog) {
+    var outs = [];
+    return kinds.reduce(function (pr, k) {
+      return pr.then(function () {
+        var fs = floors.filter(function (f) { return KIND[k].rows(f).length; });
+        if (!fs.length) return;
+        prog(KIND[k].title + ' 만드는 중…');
+        return buildOne(k, fs, fmt, prog).then(function (o) { outs.push(o); });
+      });
+    }, Promise.resolve()).then(function () {
+      if (!outs.length) throw new Error('고른 종류의 마킹이 없습니다.');
+      var o = outs[0], all = outs.slice(); o.extra = outs.slice(1);
+      if (o.total) { o.vec = all.reduce(function (s, x) { return s + x.vec; }, 0); o.total = all.reduce(function (s, x) { return s + x.total; }, 0); }
+      o.note = ' (종류마다 파일 하나씩 만들었습니다)'; o.zipName = safe(S.project.name) + '_변위변형 조사위치도.zip';
+      return o;
+    });
+  }
   function build(kind, floors, fmt, prog) {
     return buildOne(kind, floors, fmt, prog).then(function (out) {
       var cf = kind === 'defect' ? coverFloors(floors) : [];
@@ -335,22 +354,25 @@
   }
 
   // 여러 파일 → ZIP 하나 (공유용)
-  function bundle(files) {
+  function bundle(files, name) {
     var w = DM.zip.writer();
     files.forEach(function (f) { w.add(f.name, f.blob); });
-    return w.blob('application/zip').then(function (b) { return { blob: b, name: files[0].name.replace(/\.[^.]+$/, '') + '_덮개위치도포함.zip', mime: 'application/zip' }; });
+    return w.blob('application/zip').then(function (b) { return { blob: b, name: name || files[0].name.replace(/\.[^.]+$/, '') + '_덮개위치도포함.zip', mime: 'application/zip' }; });
   }
 
   /* ---------- 창 ---------- */
-  DM.openPlanExport = function (kind) {
-    kind = kind === 'equip' ? 'equip' : 'defect';
+  DM.openPlanExport = function (kind, only) { // only: 변형 및 기울기에서 지금 보고 있는 종류
+    var set = SETS[kind];
+    kind = set ? kind : kind === 'equip' ? 'equip' : 'defect';
     if (!S.project) { ui.toast('열려 있는 프로젝트가 없습니다.'); return; }
-    var K = KIND[kind], cur = S.project.activeFloor;
-    var withPlan = S.project.floors.filter(function (f) { return !!K.plan(f); });
+    var K = kind !== 'deform' ? KIND[kind] : { title: '변위·변형 조사위치도', plan: KIND.sag.plan, rows: function (f) { return set.reduce(function (a, k) { return a.concat(KIND[k].rows(f)); }, []); } }, cur = S.project.activeFloor;
+    var pick = set ? set.filter(function (k) { return only ? k === only : S.project.floors.some(function (f) { return K.plan(f) && KIND[k].rows(f).length; }); }) : null;
+    var withPlan = S.project.floors.filter(function (f) { return !!K.plan(f) && (!set || K.rows(f).length); });
+    if (set && !withPlan.length) { ui.toast('이 탭에서 찍은 마킹이 없습니다.'); return; }
     if (!withPlan.length) { ui.toast('도면이 있는 층이 없습니다.'); return; }
     var scope = withPlan.indexOf(cur) >= 0 ? 'cur' : 'all', fmt = 'pdf', busy = false, cache = {}, sh;
     var status = h('p', { class: 'sub exp-status', role: 'status' }, '');
-    function cnt(f) { return K.rows(f).filter(hasXY).length; }
+    function cnt(f) { return set ? K.rows(f).length : K.rows(f).filter(hasXY).length; }
     function radio(group, val, get, set, title, desc) {
       return h('label', { class: 'exp-opt' },
         h('input', { type: 'radio', name: 'pe-' + group, value: val, checked: get() === val, onchange: function () { set(val); } }),
@@ -360,19 +382,19 @@
     var native = DM.fileOut.native();
     function run(action) {
       if (busy) return; busy = true; setBtns(true);
-      var prog = function (t) { status.textContent = t; }, key = scope + '|' + fmt;
-      var got = cache[key] ? Promise.resolve(cache[key]) : build(kind, floorsOf(), fmt, prog).then(function (o) { cache[key] = o; return o; });
+      var prog = function (t) { status.textContent = t; }, key = scope + '|' + fmt + '|' + (pick || '');
+      var got = cache[key] ? Promise.resolve(cache[key]) : (set ? buildSet(pick, floorsOf(), fmt, prog) : build(kind, floorsOf(), fmt, prog)).then(function (o) { cache[key] = o; return o; });
       got.then(function (out) {
         var files = [out].concat(out.extra || []);
         // 공유는 파일 하나만 넘길 수 있어서, 덮개위치도가 같이 있으면 ZIP 하나로 묶는다
-        var one = files.length > 1 && action === 'share' ? bundle(files) : Promise.resolve(null);
+        var one = files.length > 1 && action === 'share' ? bundle(files, out.zipName) : Promise.resolve(null);
         return one.then(function (z) {
           var target = z || out;
           if (action === 'share' && !native && !DM.fileOut.canShare(target)) throw new Error('이 기기에서는 공유를 쓸 수 없습니다. [저장]을 눌러 주세요.');
           if (z || files.length === 1) return DM.fileOut[action === 'share' ? 'share' : 'save'](target, prog).then(function (msg) { return [msg, target.blob.size]; });
           var msgs = [], size = 0; // 저장: 파일마다 따로
           return files.reduce(function (pr, f) { return pr.then(function () { size += f.blob.size; return DM.fileOut.save(f, prog).then(function (m) { msgs.push(m); }); }); }, Promise.resolve())
-            .then(function () { return [msgs.join(' / ') + ' (덮개가 있는 층이 있어 덮개위치도도 따로 만들었습니다)', size]; });
+            .then(function () { return [msgs.join(' / ') + (out.note || ' (덮개가 있는 층이 있어 덮개위치도도 따로 만들었습니다)'), size]; });
         }).then(function (r) {
           var msg = r[0];
           status.textContent = (msg || '공유 창을 열었습니다.') + ' (' + ui.fmtBytes(r[1]) + ')'
@@ -387,16 +409,20 @@
     function setBtns(dis) { bSave.disabled = dis; bShare.disabled = dis; }
     var total = withPlan.reduce(function (s, f) { return s + cnt(f); }, 0);
     var body = h('div', { class: 'exp-body' },
-      h('p', null, K.title + ' — 도면 있는 층 ' + withPlan.length + '개 · 마킹 ' + total + '개'),
-      h('p', { class: 'sub' }, '도면 원본 해상도에 화면과 같은 마킹(번호·색·지시선)을 그려 만듭니다. 위치 미지정 행은 빠집니다.'),
+      h('p', null, K.title + ' — ' + (set ? '마킹' : '도면') + ' 있는 층 ' + withPlan.length + '개 · 마킹 ' + total + '개'),
+      h('p', { class: 'sub' }, set ? '도면에 화면과 같은 마킹' + (kind === 'mwall' ? '과 범례를' : '을') + ' 그려 만듭니다.' : '도면 원본 해상도에 화면과 같은 마킹(번호·색·지시선)을 그려 만듭니다. 위치 미지정 행은 빠집니다.'),
+      kind === 'deform' ? h('div', { class: 'exp-group' }, h('b', null, '종류 (종류마다 파일 하나)'), set.map(function (k) {
+        var n = withPlan.reduce(function (s, f) { return s + KIND[k].rows(f).length; }, 0);
+        return h('label', { class: 'exp-opt' }, h('input', { type: 'checkbox', checked: pick.indexOf(k) >= 0 && n > 0, disabled: !n, onchange: function (e) { pick = set.filter(function (x) { return x === k ? e.target.checked : pick.indexOf(x) >= 0; }); } }), h('span', null, h('b', null, KIND[k].title), h('span', { class: 'sub' }, '마킹 ' + n + '개')));
+      })) : null,
       kind === 'defect' && coverFloors(withPlan).length ? h('p', { class: 'sub' }, '덮개가 있는 층(' + coverFloors(withPlan).join(', ') + ')이 있어 덮개위치도 파일을 하나 더 만듭니다(결함위치도에는 덮개를 넣지 않음).') : null,
       h('div', { class: 'exp-group' }, h('b', null, '범위'),
         withPlan.indexOf(cur) >= 0 ? radio('scope', 'cur', function () { return scope; }, function (v) { scope = v; }, '지금 층만 (' + cur + ')', '마킹 ' + cnt(cur) + '개') : null,
-        radio('scope', 'all', function () { return scope; }, function (v) { scope = v; }, '도면 있는 모든 층 (' + withPlan.length + '개)', withPlan.join(', '))),
+        radio('scope', 'all', function () { return scope; }, function (v) { scope = v; }, (set ? '마킹' : '도면') + ' 있는 모든 층 (' + withPlan.length + '개)', withPlan.join(', '))),
       h('div', { class: 'exp-group' }, h('b', null, '형식'),
         radio('fmt', 'pdf', function () { return fmt; }, function (v) { fmt = v; }, 'PDF (선명)', '층마다 한 쪽. 도면은 원본 PDF 그대로, 마킹은 도형으로 — 확대해도 깨끗합니다. 인쇄·보고서용'),
         radio('fmt', 'jpg', function () { return fmt; }, function (v) { fmt = v; }, '이미지 (JPG)', '층마다 그림 파일 하나. 여러 층이면 ZIP 으로 묶습니다'),
-        radio('fmt', 'dxf', function () { return fmt; }, function (v) { fmt = v; }, 'DXF (캐드, 마킹만)', kind === 'equip' ? '화살표·지시선·박스·장비 번호(R3 등)를 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함' : '번호 원·점·지시선을 캐드 선과 글자로(전경 표시는 빠짐, 덮개는 덮개위치도 DXF 로 따로). 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함')),
+        radio('fmt', 'dxf', function () { return fmt; }, function (v) { fmt = v; }, 'DXF (캐드, 마킹만)', set ? '화면의 마킹과 글자를 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함' : kind === 'equip' ? '화살표·지시선·박스·장비 번호(R3 등)를 캐드 선과 글자로. 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함' : '번호 원·점·지시선을 캐드 선과 글자로(전경 표시는 빠짐, 덮개는 덮개위치도 DXF 로 따로). 원본 DWG 에 삽입(INSERT)해서 겹쳐 씁니다. 마킹 좌표 CSV 포함')),
       calibBox(),
       status);
     // DXF 기준점: 층마다 도면 위 두 점 ↔ 캐드 좌표. 없으면 도곽 기준(캐드에서 ALIGN)
@@ -410,5 +436,5 @@
     }
     sh = ui.sheet(K.title + ' 내보내기', body, [h('button', { class: 'btn', onclick: function () { sh.close(); } }, '닫기'), bShare, bSave]);
   };
-  DM.planExport = { build: build, makePdf: makePdf, coverFloors: coverFloors }; // 테스트용
+  DM.planExport = { KIND: KIND, buildSet: buildSet, build: build, makePdf: makePdf, coverFloors: coverFloors }; // 테스트용
 })(window.DM = window.DM || {});

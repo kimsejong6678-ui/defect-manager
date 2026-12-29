@@ -18,7 +18,13 @@
     ['plan.line', '위치도 편집', '선 마킹', ['4', ''], ['.planbar .tb-line']],
     ['plan.view', '위치도 편집', '전경', ['5', ''], ['.planbar .tb-view']],
     ['plan.rail', '위치도 편집', '난간 높이', ['6', ''], ['.planbar .tb-rail']],
-    ['plan.undo', '위치도 편집', '취소 (되돌리기 버튼)', ['Z', ''], ['.planbar .tb-undo']],
+    ['plan.undo', '위치도 편집', '취소 (되돌리기 버튼, 도면 탭 모두)', ['Z', ''], ['.planbar .tb-undo']],
+    // 2026-12-28 사용자 "제안대로 넣어줘": 새 탭 두 개의 버튼. 그 탭에서만 쓰는 키라 위치도 편집의 1~6 과 같아도 됨 (scope)
+    ['deform.sag', '변형 및 기울기 · 채움벽·허리벽', '처짐 찍기', ['1', ''], ['.planbar .tb-sag']],
+    ['deform.settle', '변형 및 기울기 · 채움벽·허리벽', '부동침하 찍기', ['2', ''], ['.planbar .tb-settle']],
+    ['deform.tilt', '변형 및 기울기 · 채움벽·허리벽', '기울기 찍기', ['3', ''], ['.planbar .tb-tilt']],
+    ['mwall.wall', '변형 및 기울기 · 채움벽·허리벽', '벽 긋기 (채움벽·허리벽 탭)', ['1', ''], ['.planbar .tb-wall']],
+    ['dfw.table', '변형 및 기울기 · 채움벽·허리벽', '결과표 (두 탭 모두)', ['4', ''], ['.planbar .tb-table']],
     ['save', '저장 · 되돌리기', '저장', ['Ctrl+S', ''], null],
     ['undo', '저장 · 되돌리기', '되돌리기', ['Ctrl+Z', ''], null],
     ['redo', '저장 · 되돌리기', '다시 실행', ['Ctrl+Y', 'Ctrl+Shift+Z'], null],
@@ -30,13 +36,23 @@
     ['zoom.in', '도면 보기', '확대', ['+', '='], ['.plan-view .zoom-ctl .zbtn:nth-child(1)']],
     ['zoom.out', '도면 보기', '축소', ['-', ''], ['.plan-view .zoom-ctl .zbtn:nth-child(2)']],
     ['zoom.fit', '도면 보기', '전체 보기', ['0', ''], ['.plan-view .zoom-ctl .zbtn:nth-child(3)']],
-  ].concat(NAV.map(function (n, i) { return ['nav.' + (i + 1), '화면 이동', n, [i < 8 ? 'Alt+' + (i + 1) : '', ''], ['.nav-btn[aria-label="' + n + '"]']]; }));
-  var FIXED = [['Esc', '창 닫기 (고친 게 있으면 저장 확인)'], ['↑ ↓', '위아래 결함·장비 고르기'], ['Enter', '고른 것 편집'], ['Delete · Backspace', '고른 것 삭제 (확인 창)']];
+  ].concat(NAV.map(function (n, i) { return ['nav.' + (i + 1), '화면 이동', n, ['Alt+' + (i + 1) % 10, ''], ['.nav-btn[aria-label="' + n + '"]']]; }));
+  var FIXED = [['Esc', '창 닫기 (고친 게 있으면 저장 확인) · 변형·벽 탭에서 찍던 것 끝내기'], ['↑ ↓', '위아래 결함·장비 고르기'], ['Enter', '고른 것 편집'], ['Delete · Backspace', '고른 것 삭제 (확인 창)']];
   var BY = {}; ACTIONS.forEach(function (a) { BY[a[0]] = { id: a[0], group: a[1], name: a[2], def: a[3], sels: a[4] || [] }; });
   var GROUPS = ACTIONS.map(function (a) { return a[1]; }).filter(function (g, i, l) { return l.indexOf(g) === i; });
 
   function saved() { return (S.settings && S.settings.hotkeys) || {}; }
-  function keys(id) { var s = saved()[id]; return (s || BY[id].def).slice(0, 2).concat(['', '']).slice(0, 2); }
+  // 키가 먹는 탭. null = 어디서나. 같은 키라도 먹는 탭이 겹치지 않으면 함께 쓸 수 있음
+  var DRAW = ['plan', 'eplan', 'deform', 'mwall'], SCOPE = { plan: ['plan', 'eplan'], deform: ['deform'], mwall: ['mwall'], dfw: ['deform', 'mwall'] };
+  function scope(id) { return id === 'plan.undo' ? DRAW : SCOPE[id.split('.')[0]] || null; }
+  function meets(a, b) { var x = scope(a), y = scope(b); return !x || !y || x.some(function (t) { return y.indexOf(t) >= 0; }); }
+  function tabIds(tab) { return Object.keys(BY).filter(function (id) { var s = scope(id); return !!s && s.indexOf(tab) >= 0; }); } // 그 탭의 편집 키
+  function keys(id) {
+    var all = saved(), s = all[id];
+    // 기본 키를 사용자가 이미 다른 기능에 준 경우엔 비워 둠 (업데이트로 새 기본 키가 생겨도 사용자가 정한 키가 먼저)
+    var l = s || BY[id].def.map(function (k) { return k && Object.keys(all).some(function (o) { return o !== id && BY[o] && all[o].indexOf(k) >= 0 && meets(o, id); }) ? '' : k; });
+    return l.slice(0, 2).concat(['', '']).slice(0, 2);
+  }
   function label(id) { return keys(id).filter(Boolean)[0] || ''; }
   function nice(k) { return String(k || '').replace('PageUp', 'Page Up').replace('PageDown', 'Page Down'); }
   // 눌린 키 → 'Ctrl+Shift+S' 같은 이름 (꾸밈 키만 눌렀으면 '')
@@ -68,12 +84,13 @@
     // 같은 키를 쓰던 다른 기능은 그 칸을 비움 (게임처럼)
     var moved = [];
     if (k) Object.keys(BY).forEach(function (o) {
+      if (!meets(o, id)) return; // 다른 탭에서만 쓰는 키는 그대로
       var ok = keys(o).slice(), ch = false;
       ok.forEach(function (x, i) { if (x === k && !(o === id && i === set)) { ok[i] = ''; ch = true; } });
       if (ch) { moved.push(BY[o].name); all[o] = ok; }
     });
     all[id] = cur;
-    Object.keys(all).forEach(function (o) { if (all[o].join('|') === BY[o].def.join('|')) delete all[o]; });
+    Object.keys(all).forEach(function (o) { if (BY[o] && all[o].join('|') === BY[o].def.join('|')) delete all[o]; });
     return S.saveSettings({ hotkeys: all }).then(function () { changed(); return moved; });
   }
   function reset() { return S.saveSettings({ hotkeys: {} }).then(changed); }
@@ -149,14 +166,19 @@
   function actionAt(t) {
     for (var i = 0; i < ACTIONS.length; i++) {
       var a = BY[ACTIONS[i][0]];
+      if (!here(a.id)) continue;
       for (var j = 0; j < a.sels.length; j++) { var n = t.closest(a.sels[j]); if (n) return { id: a.id, el: n }; }
     }
     return null;
   }
+  function here(id) { var s = scope(id); return !s || s.indexOf(DM.activeTab()) >= 0; } // 지금 탭에서 먹는 키인가
+  var SCR = [['plan', '결함위치도'], ['eplan', '장비위치도'], ['deform', '변형 및 기울기'], ['mwall', '채움벽·허리벽']];
   function startPick() {
     if (pick) return;
+    // 모드 동안에는 왼쪽 메뉴를 눌러도 화면이 안 바뀌므로(메뉴도 키를 바꾸는 버튼) 화면은 여기서 고름
+    var scr = h('select', { class: 'inp', 'aria-label': '화면 고르기', onchange: function () { DM.go(scr.value); } }, SCR.map(function (x) { return h('option', { value: x[0], selected: DM.activeTab() === x[0] }, x[1]); }));
     var bar = h('div', { class: 'hk-pick', role: 'status' },
-      h('b', null, '단축키 지정 모드'), h('span', null, '바꿀 버튼을 누르세요 (노란 테두리)'),
+      h('b', null, '단축키 지정 모드'), h('span', null, '바꿀 버튼을 누르세요 (노란 테두리)'), scr,
       h('button', { type: 'button', class: 'btn small', onclick: function () { stopPick(); open(); } }, '목록으로'),
       h('button', { type: 'button', class: 'btn small primary', onclick: stopPick }, '끝내기'));
     function down(e) {
@@ -171,10 +193,11 @@
     function tags() { // 버튼마다 지금 키를 작은 꼬리표로
       document.querySelectorAll('.hk-tag').forEach(function (x) { x.remove(); });
       ACTIONS.forEach(function (a0) {
+        if (!here(a0[0])) return;
         BY[a0[0]].sels.forEach(function (s) { document.querySelectorAll(s).forEach(function (n) { n.appendChild(h('span', { class: 'hk-tag' }, nice(label(a0[0])) || '—')); n.classList.add('hk-able'); if (getComputedStyle(n).position === 'static') n.classList.add('hk-rel'); }); });
       });
     }
-    pick = { bar: bar, down: down, esc: esc, tags: tags, mo: new MutationObserver(function () { if (pick && !pick.busy) { pick.busy = true; requestAnimationFrame(function () { if (pick) { tags(); pick.busy = false; } }); } }) };
+    pick = { bar: bar, down: down, esc: esc, tags: tags, mo: new MutationObserver(function () { if (pick && !pick.busy) { pick.busy = true; requestAnimationFrame(function () { if (pick) { tags(); pick.mo.takeRecords(); pick.busy = false; } }); } }) };
     ['pointerdown', 'mousedown', 'click'].forEach(function (t) { window.addEventListener(t, down, true); });
     window.addEventListener('keydown', esc, true);
     document.body.appendChild(bar); document.documentElement.classList.add('hk-picking');
@@ -191,6 +214,6 @@
     changed();
   }
 
-  DM.hotkeys = { ACTIONS: BY, keys: keys, label: label, nice: nice, combo: combo, match: match, ids: ids, plain: plain, sels: function (id) { return BY[id].sels; },
+  DM.hotkeys = { ACTIONS: BY, keys: keys, label: label, nice: nice, combo: combo, match: match, ids: ids, plain: plain, tabIds: tabIds, sels: function (id) { return BY[id].sels; },
     put: put, reset: reset, open: open, startPick: startPick, stopPick: stopPick, onChange: function (f) { subs.push(f); }, capturing: function () { return capturing || !!pick; } };
 })(window.DM = window.DM || {});

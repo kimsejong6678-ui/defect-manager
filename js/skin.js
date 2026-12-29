@@ -12,6 +12,7 @@
   var PC = !!DM.PC, ROOT = document.documentElement;
   function narrow() { return !DM.ui.sideSheet(); }
   function pageZ() { return parseFloat(ROOT.style.zoom) || 1; } // 설정의 글자 크기(화면 전체 배율)
+  function drawTab() { var a = DM.activeTab && DM.activeTab(); return /^(plan|eplan|deform|mwall)$/.test(a) ? a : null; } // 도면이 있는 탭 (screen 은 위치도 둘만)
   function planBar() { return document.querySelector('.main .toolbar.planbar'); }
   ROOT.setAttribute('data-dev', PC ? 'pc' : 'touch');
   function syncW() { var w = narrow() ? 'n' : 'w'; if (ROOT.getAttribute('data-w') === w) return false; ROOT.setAttribute('data-w', w); return true; }
@@ -164,7 +165,7 @@
   var HK = DM.hotkeys;
   function edBtns(bar) { // [[키, 버튼]…]
     var out = [];
-    HK.ids('plan').forEach(function (id) { HK.sels(id).forEach(function (s) { var b = bar.querySelector(s.replace(/^\.planbar /, '')); if (b) out.push([HK.nice(HK.label(id)), b]); }); });
+    HK.tabIds(drawTab()).forEach(function (id) { HK.sels(id).forEach(function (s) { var b = bar.querySelector(s.replace(/^\.planbar /, '')); if (b) out.push([HK.nice(HK.label(id)), b]); }); });
     return out;
   }
   function decorate(bar) {
@@ -178,7 +179,7 @@
       // 아이콘과 겹치는 글머리 기호(↶ · +)만 뗀다 (글은 앱 그대로)
       b.childNodes.forEach(function (n) { if (n.nodeType === 3) n.nodeValue = n.nodeValue.replace(/^\s*(↶|\+)\s*/, ''); });
     });
-    if (PC && !bar.querySelector('.dmx-edhead') && bar.querySelector('.tb-add')) bar.appendChild(el('div', 'dmx-edhead', [el('span', null, '편집'), el('span', null, '단축키')]));
+    if (PC && screen() && !bar.querySelector('.dmx-edhead') && bar.querySelector('.tb-add')) bar.appendChild(el('div', 'dmx-edhead', [el('span', null, '편집'), el('span', null, '단축키')]));
   }
   /* ---------- 편집 창이 열린 채로 다른 마킹 누르기 (2026-12-10 사용자: "변경사항 없으면 다른 마킹 바로 볼 수 있게 / 변경사항 있는 경우엔 저장 경고창") ----------
      앱은 옆 편집 창이 떠 있으면 도면 탭을 막고 '입력창을 저장하거나 닫은 뒤 누르세요' 안내만 띄운다(plan.js·equipplan.js g.lock).
@@ -483,7 +484,7 @@
   /* ---------- 휠 버튼 누른 채 끌기 = 화면 이동만 (2026-12-11 사용자: "휠버튼 홀딩으로 화면 움직일 때는 마킹 위를 클릭해도 위치 조정 안되게 해줘") ----------
      앱은 어느 버튼이든 똑같이 받아 마킹 위에서 누르면 마킹이 끌렸다. 휠 버튼은 여기서 받아 도면만 움직이고 앱에는 안 넘긴다
      (마킹·번호 원·전경·덮개·장비 박스 위에서도, 마킹 추가·범위 등이 켜져 있어도). 앱 뷰어 상태(v)는 그릴 때 넘어오는 것을 기억해 쓴다 */
-  var pan = null, panT = 0, vwDraw = DM.views.draw, mkViewer = DM.planCore.makeViewer;
+  var pan = null, vwDraw = DM.views.draw, mkViewer = DM.planCore.makeViewer;
   DM.views.draw = function (v) { if (v && v.el) v.el.__dmxV = v; return vwDraw.apply(this, arguments); };
   DM.planCore.makeViewer = function () { var v = mkViewer.apply(this, arguments); if (v && v.el) v.el.__dmxV = v; return v; };
   function wheelAt(e) { return e.button === 1 && on() && e.target.closest ? e.target.closest('.plan-view') : null; } // 도면이 있는 탭 모두 (변형·채움벽 탭 포함, 2026-12-28)
@@ -492,9 +493,6 @@
     var el0 = wheelAt(e); if (!el0) return;
     e.preventDefault(); e.stopImmediatePropagation(); panEnd();
     if (!el0.__dmxV || !el0.__dmxV.ready) return;
-    var now = Date.now(); // 휠 두 번 누르기 = 전체 보기 (CAD 와 같음, 2026-12-28)
-    if (DM.PC && now - panT < 350) { panT = 0; DM.planCore.fit(el0.__dmxV); DM.planCore.apply(el0.__dmxV); return; }
-    panT = now;
     pan = { id: e.pointerId, el: el0, x: DM.planCore.cX(e), y: DM.planCore.cY(e) }; el0.classList.add('dmx-pan');
     try { el0.setPointerCapture(e.pointerId); } catch (_) { /* 캡처 없이 진행 */ }
   }, true);
@@ -728,7 +726,7 @@
         if (n.matches('select')) { sel = n; return; }
         if (n.matches('.sub')) { cnt = n; return; }
         if (s === '번호 재정렬') return; // 번호는 자동으로 정리되고 순서는 위치도 경로 재정렬로만 바뀌어 필요 없음
-        if (s === '+ 행 추가' || s === '엑셀 내보내기' || s === 'PDF 출력' || s === '사진 내보내기' || s === '데이터 내보내기') { main2.push(n); return; }
+        if (s === '+ 행 추가' || s === '엑셀·한글 내보내기' || s === 'PDF 출력' || s === '사진 내보내기' || s === '데이터 내보내기') { main2.push(n); return; }
         if (/^(컬럼 선택|기존 No 보기)$/.test(s)) n.classList.add('dmx-xlonly');
         if (/특이결함만/.test(s) && n.querySelector('input').checked) spec = true;
         if (n.matches('.danger')) { last.push(n); return; }
@@ -1036,7 +1034,7 @@
     viewBar();
     var old = document.querySelector('.vbar > .dmx-panel');
     var scr = screen();
-    if (bar && scr && on()) decorate(bar);
+    if (bar && drawTab() && on()) decorate(bar);
     if (bar && scr && on() && S.project && !bar.classList.contains('vbar')) { if (old) old.remove(); narrowBar(bar, scr); if (force) psFill(); return; }
     if (!bar || !scr || !on() || !S.project) { if (old) old.remove(); return; }
     if (old && !force && old.parentNode === bar && old.getAttribute('data-scr') === scr) return;
@@ -1064,7 +1062,7 @@
       ['+ 새 프로젝트', '현장을 새로 만듭니다.'],
       ['현장 이름 줄', '누르면 그 현장을 열어 이어서 작업합니다.'],
       ['내보내기', '조사표·위치도·사진·도면을 파일 하나로 저장합니다. 자료는 이 기기에만 있으니 자주 해 두세요.'],
-      ['불러오기', '내보낸 파일로 현장을 되살립니다.']]],
+      ['불러오기', '내보낸 파일로 현장을 되살립니다. [데이터 내보내기]로 만든 JSON 이나 ZIP 도 고를 수 있습니다. 새 현장으로 추가되고, 도면은 들어 있지 않으니 결함위치도에서 다시 넣으세요. 마킹은 원래 자리에 나옵니다.']]],
     ['plan', '결함위치도', [
       ['마킹 추가', '누른 뒤 도면에서 결함 자리를 누르고 내용을 입력합니다. 한 번 찍으면 꺼지니 다음 것은 다시 누르세요. 범위 마킹·선 마킹·전경·덮개도 같습니다.'],
       ['범위 마킹', '결함이 넓게 퍼진 곳을 범위로 그립니다.'],
@@ -1079,12 +1077,16 @@
       ['전체 · 결함 · 전경 · 덮개', '도면 아래쪽 버튼입니다. 고른 종류의 마킹만 보입니다. 출력에는 영향이 없습니다.'],
       ['도구', '경로 재정렬, 위치도 내보내기, 도면 바꾸기, 층 관리가 있습니다.']]],
     ['sheet', '결함조사지', [
+      ['엑셀·한글 내보내기', '엑셀 결함표(사진첩 포함)와 보고서에 붙일 결함 현황표 한글 파일 중에서 고릅니다. 한글 표는 하나에 20개씩 들어갑니다.'],
       ['목록', '줄을 누르면 사진을 넣고 내용을 고칠 수 있습니다. 고친 뒤 [저장]을 누르세요.'],
       ['검색', '부재·유형·비고 등을 치면 바로 걸러집니다. 띄어 쓰면 모두 들어 있는 줄만 나옵니다.'],
       ['미조사 결함', '현재 사진이 없고 보수·조사불가·삭제도 아닌 결함만 봅니다.'],
       ['표 보기', '엑셀 모양의 표로 봅니다.'],
       ['번호', '번호는 자동으로 정리됩니다. 순서는 결함위치도 [도구]의 경로 재정렬로 바꿉니다.'],
       ['도구', '층 관리, 실행 취소, 번호 분리, 특이결함만 보기, 층 전체 삭제가 있습니다.']]],
+    ['extra', '기타조사지', [
+      ['덮개 · 전경 · 난간 높이', '결함위치도에 찍은 결함 말고의 마킹을 종류별 표로 봅니다. 층을 골라 볼 수 있습니다.'],
+      ['줄 누르기', '사진·내용·도면 위치가 나옵니다. [위치도에서 보기]로 그 자리로 가고, 전경과 난간 높이는 [수정]으로 고칩니다.']]],
     ['eplan', '장비위치도', [
       ['장비', '쓸 장비를 먼저 고릅니다.'],
       ['마킹 추가', '누른 뒤 도면에서 조사한 자리를 누릅니다. 한 번 찍으면 꺼지니 다음 것은 다시 누르세요.'],
@@ -1103,6 +1105,29 @@
       ['사진 내보내기', '철근콘크리트 장비 사진을 ZIP 으로 저장합니다. 항목 폴더(배근·강도…) 안에 층 폴더(위층부터 1. 2. …)가 있고, 사진 이름은 R1-1 처럼 약칭+마킹 번호-순번입니다. json 은 고를 때만 넣습니다.'],
       ['데이터 내보내기', '프로젝트·수량선정·결함·전경·장비조사 값을 JSON 파일 하나로 저장합니다. 보고서 프로그램이 읽는 용도입니다. [사진 함께 넣기]를 켜면 JSON 과 \'사진\' 폴더(결함·전경·녹음·장비 항목별)를 ZIP 하나로 묶습니다.'],
       ['층마다 번호 새로 시작', '[도구]에 있습니다. 끄면 건물 전체로 번호가 이어집니다.']]],
+    ['deform', '변형 및 기울기', [
+      ['처짐', '상부 슬래브와 보에서 잽니다. [처짐]을 켜고 끝·중앙·끝 3점을 차례로 누릅니다. 점을 찍을 때마다 도면 아래 칸에 값을 바로 적습니다. 점은 가로나 세로 한 줄로 맞춰집니다. [완료]를 누르면 측정 부재의 길이와 부재를 적는 창이 열립니다.'],
+      ['부동침하', '최하층 바닥에서 잽니다. 점을 두 개 이상 원하는 만큼 이어 찍고 값을 적은 뒤 [완료]를 누릅니다. 변위는 가장 큰 값에서 가장 작은 값을 뺀 것입니다. 장변·단변 방향 각각 2개소 이상 찍습니다. 그만 찍으려면 [완료] 옆 [끄기]를 누릅니다.'],
+      ['기울기', '건물 외벽 모서리를 누르면 화살표가 생깁니다. 도면에서 기울어진 쪽의 화살표 하나만 고르면 면(정면·배면·좌측면·우측면)은 자동으로 정해집니다. 같은 모서리를 한 번 더 누르면 다른 방향이 생깁니다. 변형량과 측정높이를 적습니다.'],
+      ['글자 옮기기', '측정값 글자와 기울기 번호는 결함 번호처럼 끌어서 따로 옮깁니다. 처짐과 부동침하는 멀리 옮기면 지시선이 생깁니다. 입력창의 [글자를 처음 자리로]를 누르면 되돌아갑니다.'],
+      ['계산과 등급', '변형량, 1/X, 평가등급은 자동으로 나옵니다. 처짐은 표 6.34, 기울기와 부동침하는 표 6.35 기준입니다. 처짐은 a 범위여도 b 로 나옵니다. 경미한 손상도 없으면 처짐 입력창에서 [경미한 손상도 없음]을 체크하면 a 가 됩니다.'],
+      ['덜 적은 마킹', '값이 빠진 마킹이 있으면 개수가 나옵니다. 누르면 그 마킹으로 갑니다.'],
+      ['마킹 고치기', '마킹을 누르면 입력창이 열리고, 끌면 자리가 옮겨집니다. 저장하지 않고 닫으면 저장할지 묻습니다.'],
+      ['결과표', '보고서와 같은 칸의 표입니다. 줄을 누르면 그 마킹으로 갑니다. [엑셀·한글 내보내기]에서 엑셀(계산식 · 그래프), 보고서용 한글 표, PDF 중에서 고릅니다. 한글 표 번호는 보고서에 맞게 고치세요.'],
+      ['위치도 내보내기', '부재처짐·부동침하·기울기 조사위치도를 종류마다 파일 하나로 만듭니다. PDF·JPG·DXF 중에서 고릅니다.']]],
+    ['mwall', '채움벽·허리벽', [
+      ['벽 긋기', '[벽 긋기]를 켜고 벽의 시작과 끝을 누르거나 끌어서 긋습니다. 거의 가로·세로면 곧게 맞춰집니다. 저장하면 바로 다음 벽을 그을 수 있고, 끝내려면 [끄기]를 누릅니다.'],
+      ['적는 내용', '종류(허리벽·채움벽·상부 채움벽), 기호(P-1, F-1 …), 두께, 높이, 상태를 고릅니다. 이미 쓴 기호를 누르면 두께와 높이까지 같이 들어갑니다. 바로 앞 벽의 값도 이어받습니다.'],
+      ['상태', '고르지 않으면 평가요령 기본값(채움벽 불량, 허리벽 양호)으로 보고 결과표에 괄호로 적습니다.'],
+      ['색과 범례', '색은 종류와 기호에 따라 정해지고, 도면 왼쪽 아래에 범례가 자동으로 생깁니다.'],
+      ['고치기', '벽을 누르면 입력창이 열립니다. 벽을 끌면 옮겨지고, 끝을 끌면 길이가 바뀝니다.'],
+      ['결과표 · 위치도 내보내기', '범례별 개수와 벽 목록을 엑셀이나 PDF 로 만들고, 범례가 든 조사위치도를 PDF·JPG·DXF 로 만듭니다.']]],
+    ['eqty', '수량선정', [
+      ['건물 조건', '과업, 층수, 대장 연면적, 구조형식을 적으면 표본층 수와 시험별 최소 수량이 나옵니다.'],
+      ['시험 고르기', '체크한 시험만 셉니다.'],
+      ['찍은 마킹', '장비위치도에 찍은 개수입니다. 모자라면 빨간 글씨로 몇 개 부족한지, 다 찍었으면 [채움]으로 나옵니다. 위쪽 줄에 모자란 시험을 모아 보여 줍니다.'],
+      ['고르게 찍기', '건물 전체 합으로 견주므로, 표본층마다 고르게 찍었는지는 따로 확인하세요.'],
+      ['기울기 · 부동침하 · 처짐', '변형 및 기울기에서 찍은 개수가 나옵니다. 부동침하는 X·Y 방향 각각 2개소가 안 되면 부족하다고 나옵니다.']]],
     ['keys', '단축키', [
       ['', '어디서나'],
       ['Ctrl + S', '저장. 편집 창에 고친 내용이 있으면 그 창을 저장합니다.'],
@@ -1129,15 +1154,18 @@
       ['', '목록에서'], ['↑ · ↓', '위아래 줄 고르기. 편집 창이 열려 있으면 그 결함으로 바뀝니다.'], ['Enter', '고른 줄 편집'], ['Delete · ←', '고른 줄 삭제 (← 는 백스페이스). 지우기 전에 묻습니다.'],
       ['', '위치도에서']);
     HK.ids('plan').forEach(function (id) { out.push(row(id)); });
-    if (DM.cadMouse && DM.cadMouse.on()) out.push(['', '도면에서 마우스 (CAD 방식)'], ['휠', '돌리면 확대·축소, 누른 채 끌면 이동, 두 번 누르면 전체 보기'],
+    out.push(['', '변형 및 기울기 · 채움벽·허리벽에서']);
+    ['deform.sag', 'deform.settle', 'deform.tilt', 'mwall.wall', 'dfw.table'].forEach(function (id) { out.push(row(id)); });
+    out.push([k('plan.undo'), '바로 전 것 취소. 처짐·부동침하를 찍는 중에도 됩니다.'], ['Esc', '찍던 것 끝내기. 적던 값은 저장됩니다.']);
+    if (DM.cadMouse && DM.cadMouse.on()) out.push(['', '도면에서 마우스 (CAD 방식)'], ['휠', '돌리면 확대·축소, 누른 채 끌면 이동'],
       ['왼쪽 버튼', '빈 곳에서 끌거나, 한 번 누르고 다른 곳을 또 누르면 영역 선택. 왼쪽→오른쪽(파랑)은 다 들어온 것만, 오른쪽→왼쪽(초록)은 걸친 것도 고릅니다.'],
       ['Shift + 고르기', '고른 것에서 빼기. 마킹 하나를 Shift 나 Ctrl 과 함께 누르면 하나씩 고릅니다.'], ['고른 뒤', '하나를 끌면 모두 이동, Delete 삭제, Esc 해제. Ctrl+A 는 이 층 모두'],
-      ['오른쪽 버튼', '하던 것 끝내기. 하던 것이 없으면 바로 전에 쓴 도구 다시 켜기'], ['', '도면 보기']);
+      ['오른쪽 버튼', '하던 것 끝내기. 하던 것이 없으면 바로 전에 쓴 도구 다시 켜기'], ['포인터 모양', '[설정 > 마우스]에서 화살표와 십자선(CAD) 중에 고릅니다.'], ['', '도면 보기']);
     out.push(row('zoom.in', '도면 확대'), row('zoom.out', '도면 축소'), row('zoom.fit', '도면 전체 보기'),
       ['', '키는 [설정 > 단축키]에서 바꿀 수 있습니다. 글자를 치는 중에는 글자 입력이 먼저입니다.']);
     return out;
   }
-  HK.onChange(function () { var bar = planBar(); if (bar) decorate(bar); });
+  HK.onChange(function () { var bar = planBar(); if (bar && drawTab()) decorate(bar); });
   var guideS = null;
   function openGuide() {
     if (guideS && guideS.box.isConnected) return;
@@ -1150,11 +1178,12 @@
         tabs.appendChild(el('button', g[0] === cur ? 'on' : '', g[1], { type: 'button', role: 'tab', 'aria-selected': g[0] === cur ? 'true' : 'false', onclick: function () { cur = g[0]; draw(); } }));
         if (g[0] === cur) g[2].forEach(function (x) { list.appendChild(el('div', 'dmx-gi' + (cur === 'keys' ? ' key' : '') + (x[0] ? '' : ' note'), [x[0] ? el('b', '', x[0]) : null, el('span', '', x[1])])); });
       });
-      list.scrollTop = 0;
+      list.scrollTop = 0; var onT = tabs.querySelector('.on'); if (onT && tabs.scrollWidth > tabs.clientWidth) tabs.scrollLeft = onT.offsetLeft - (tabs.clientWidth - onT.offsetWidth) / 2; // 탭이 많아 넘치면 고른 탭이 가운데로 (2026-12-28)
     }
     draw();
     guideS = DM.ui.sheet('가이드', el('div', 'dmx-guidebox', [tabs, list]));
     guideS.box.parentNode.classList.add('modal', 'dmx-guidew');
+    draw(); // 창이 뜬 뒤라야 탭 폭을 잴 수 있음
   }
   var guideB = el('button', 'dmx-hand dmx-guide', '가이드', { title: '화면별 사용법 보기', 'aria-label': '가이드', onclick: openGuide });
   document.body.appendChild(guideB);
@@ -1178,8 +1207,15 @@
   document.addEventListener('keydown', function (e) {
     if (!PC) return;
     if (HK.capturing()) return; // 단축키 바꾸는 중
+    // 처짐·부동침하를 찍는 중: 버튼 대신 입력판이 떠 있으므로 취소 키는 입력판의 [취소]로 (값 칸에 있어도. 숫자로 바꿔 둔 키는 값으로)
+    var ub = document.querySelector('#main .df-ent .df-undo');
+    if (ub && onlyEd() && !e.isComposing && HK.match(e, ['plan.undo']) && !(typing(e) && (!e.target.closest('.df-ent') || /^[\d.\-]$/.test(e.key)))) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (!e.repeat && !ub.disabled) ub.click();
+      return;
+    }
     // 편집 단축키 (위치도에서만, 입력 중에는 안 함. 편집 창이 열려 있으면 leaveEd 로)
-    var pid = !e.repeat && on() && screen() && !typing(e) && onlyEd() ? HK.match(e, HK.ids('plan')) : null;
+    var pid = !e.repeat && on() && drawTab() && !typing(e) && onlyEd() ? HK.match(e, HK.tabIds(drawTab())) : null;
     if (pid) {
       var find = function () {
         var bar = planBar();
@@ -1277,8 +1313,9 @@
     leaveEd(function () {
       var a = tabNow(), b = null;
       function by(list, re) { return [].filter.call(list, function (x) { return re.test(x.textContent.trim()); })[0]; }
-      if (screen()) b = by(harvestMore(), /^위치도 내보내기/); // 옮겨 온 항목이 아니라 새로 하나 가져와 누른다
-      else if (a === 'sheet') b = by(document.querySelectorAll('.dmx-bar .btn'), /^엑셀 내보내기/);
+      if (/^(deform|mwall)$/.test(a)) b = document.querySelector('.tb-dfx');
+      else if (screen()) b = by(harvestMore(), /^위치도 내보내기/); // 옮겨 온 항목이 아니라 새로 하나 가져와 누른다
+      else if (a === 'sheet') b = by(document.querySelectorAll('.dmx-bar .btn'), /^엑셀·한글 내보내기/);
       else if (a === 'esheet') b = by(document.querySelectorAll('.dmx-bar .btn'), /^PDF 출력/);
       if (b && !b.disabled) b.click(); else toast(screen() ? '도면을 불러온 뒤 내보낼 수 있습니다.' : '이 화면에는 내보낼 것이 없습니다.');
     });
@@ -1291,6 +1328,8 @@
       var p = document.querySelector('.dmx-pop.open'); if (p) { p.classList.remove('open'); eat(); return; }
       var c = calm() && edOpen();
       if (c && c.back.__dm && c.back.__dm.canBack()) { eat(); if (!e.repeat) stepBack(c); return; }
+      var band = !c && calm() && /^(deform|mwall)$/.test(tabNow()) && document.querySelector('#main .plan-ov .plan-hint.on'); // 찍던 것 끝내기 (오른쪽 버튼과 같음: 적던 값은 저장)
+      if (band) { eat(); var fb = document.querySelector('.df-ent .df-eb.go:not(:disabled)') || document.querySelector('.df-ent .df-off') || band.querySelector('.band-off'); if (!e.repeat && fb) fb.click(); return; }
       if (c && edDirty(c)) { eat(); if (!e.repeat) leaveEd(null, '저장하고 닫기'); } // 고친 게 없으면 앱이 하던 대로 닫힘
       return;
     }
@@ -1298,7 +1337,7 @@
     var id = HK.match(e, ['guide', 'search', 'export', 'redo', 'floor.up', 'floor.down', 'zoom.in', 'zoom.out', 'zoom.fit'].concat(HK.ids('nav')));
     if (id && ty && HK.plain(e)) id = null; // 글자 칸에서는 꾸밈 키 없는 키를 글자로
     if (id === 'guide') { eat(); if (!e.repeat && calm()) openGuide(); return; }
-    var nm = /^nav\.(\d)$/.exec(id || '');
+    var nm = /^nav\.(\d+)$/.exec(id || '');
     if (nm) {
       eat(); if (e.repeat || !calm()) return;
       var lb = HK.ACTIONS[id].name;
@@ -1320,7 +1359,7 @@
     }
     if (ty || !S.project || !calm()) return;
     if (id === 'floor.up' || id === 'floor.down') { if (!/^(home|settings|eqty)$/.test(tabNow())) { hit = true; if (!e.repeat) stepFloor(id === 'floor.up' ? 1 : -1); } }
-    else if (id && /^zoom\./.test(id)) { var z = screen() && document.querySelectorAll('.plan-view .zoom-ctl .zbtn')[{ 'zoom.in': 0, 'zoom.out': 1, 'zoom.fit': 2 }[id]]; if (z) { hit = true; z.click(); } }
+    else if (id && /^zoom\./.test(id)) { var z = drawTab() && document.querySelectorAll('.plan-view .zoom-ctl .zbtn')[{ 'zoom.in': 0, 'zoom.out': 1, 'zoom.fit': 2 }[id]]; if (z) { hit = true; z.click(); } }
     else if (ctrl || e.altKey) { /* 고정 키는 꾸밈 키 없이만 */ }
     else if (k === 'ArrowDown' || k === 'ArrowUp') { if (!e.shiftKey) hit = moveSel(k === 'ArrowDown' ? 1 : -1); }
     else if (k === 'Enter') {

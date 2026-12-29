@@ -40,7 +40,7 @@
   }
   function n(v) { return (Math.round(v * 10000) / 10000).toString(); }
   var ACI = [[1, '#FF0000'], [2, '#FFFF00'], [3, '#00FF00'], [4, '#00FFFF'], [5, '#0000FF'], [6, '#FF00FF'], [7, '#000000'], [8, '#808080'], [9, '#C0C0C0'],
-    [30, '#FF7F00'], [70, '#7FFF00'], [130, '#00FF7F'], [150, '#007FFF'], [170, '#0000A5'], [200, '#7F00FF'], [210, '#FF00BF'], [40, '#FFBF00'], [10, '#FF0000']];
+    [30, '#FF7F00'], [70, '#7FFF00'], [130, '#00FF7F'], [150, '#007FFF'], [170, '#0000A5'], [200, '#7F00FF'], [210, '#FF00BF'], [40, '#FFBF00'], [10, '#FF0000'], [14, '#810000']];
   function rgb(hex) { var v = parseInt(String(hex || '#000000').slice(1), 16); return [v >> 16, (v >> 8) & 255, v & 255]; }
   function aciOf(hex) {
     var l = DM.LEGEND.find(function (x) { return x.hex.toUpperCase() === String(hex).toUpperCase(); });
@@ -71,9 +71,14 @@
         }
       },
       solid: function (L, c, a, b, d) { ent('SOLID', L, c); g(10, n(a.x)); g(20, n(a.y)); g(30, 0); g(11, n(b.x)); g(21, n(b.y)); g(31, 0); g(12, n(d.x)); g(22, n(d.y)); g(32, 0); g(13, n(d.x)); g(23, n(d.y)); g(33, 0); },
-      text: function (L, c, p, hgt, s, rot, align) { // align: 'mc'(가운데) 또는 'ml'(왼쪽 가운데)
+      pline: function (L, c, pts, wd, closed) { // 폭 있는 폴리선
+        ent('POLYLINE', L, c); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, closed ? 1 : 0); g(40, n(wd)); g(41, n(wd));
+        pts.forEach(function (p) { g(0, 'VERTEX'); g(8, L); if (c) g(62, c); g(10, n(p.x)); g(20, n(p.y)); g(30, 0); g(40, n(wd)); g(41, n(wd)); });
+        g(0, 'SEQEND'); g(8, L);
+      },
+      text: function (L, c, p, hgt, s, rot, align) { // align: 'mc'(가운데) · 'ml'(왼쪽 가운데) · 'mr'(오른쪽 가운데)
         ent('TEXT', L, c); g(10, n(p.x)); g(20, n(p.y)); g(30, 0); g(40, n(hgt)); g(1, uni(s)); if (rot) g(50, n(rot)); g(7, 'DM_KOR');
-        g(72, align === 'ml' ? 0 : 1); g(11, n(p.x)); g(21, n(p.y)); g(31, 0); g(73, 2);
+        g(72, align === 'ml' ? 0 : align === 'mr' ? 2 : 1); g(11, n(p.x)); g(21, n(p.y)); g(31, 0); g(73, 2);
       },
       done: function () {
         var head = [];
@@ -182,7 +187,7 @@
      기준점(plans[층].cad)은 결함위치도 도면에서 지정한다. 장비위치도가 따로 불러온 도면이면 그림 크기가 결함 도면과 같을 때만
      같은 도면으로 보고 기준점을 쓰고, 다르면 도곽 기준으로 낸다. */
   function build(floors, prog, kind) {
-    var eq = kind === 'equip', cov = kind === 'cover', title = eq ? '장비위치도' : cov ? '덮개위치도' : '결함위치도';
+    var eq = kind === 'equip', cov = kind === 'cover', df = DM.dfReport && DM.dfReport.MAPS[kind], title = df ? df.title : eq ? '장비위치도' : cov ? '덮개위치도' : '결함위치도';
     var base = safe(S.project.name) + '_' + title + '_DXF', w = DM.zip.writer(), csv = [], cal = [], uncal = [];
     return floors.reduce(function (pr, f, i) {
       var pl = (S.project.plans || {})[f] || {}, cad = pl.cad || null;
@@ -194,12 +199,12 @@
       }).then(function (r) {
         var rec = r[0];
         if (!rec || !rec.w) return;
-        return DM.planCore.frameOf(rec.id, rec).then(function (fr) { return [Object.assign({}, rec, { frame: fr }), r[1]]; });
+        return Promise.all([DM.planCore.frameOf(rec.id, rec), df && DM.dfReport.prep(kind, f)]).then(function (o) { var fr = o[0]; return [Object.assign({}, rec, { frame: fr }), r[1]]; });
       }).then(function (r) {
         var rec = r && r[0], baseRec = r && r[1];
         if (!rec || !rec.w) return;
         if (eq && pl.equip && cad && !(baseRec && baseRec.w === rec.w && baseRec.h === rec.h)) cad = null; // 다른 도면 → 기준점 안 씀
-        var out = eq ? equipFloorDxf(f, rec, csv, cad) : floorDxf(f, rec, csv, cad, cov);
+        var out = df ? DM.dfReport.floorDxf(kind, f, rec, csv, cad) : eq ? equipFloorDxf(f, rec, csv, cad) : floorDxf(f, rec, csv, cad, cov);
         (out.calibrated ? cal : uncal).push(f);
         w.add(base + '/' + String(i + 1).padStart(2, '0') + '_' + safe(f) + '.dxf', out.text);
       });
@@ -214,7 +219,8 @@
         '3. 기준점이 없는 층(' + (uncal.join(', ') || '없음') + '): 도곽(안쪽 굵은 테두리) 왼쪽 아래 = 0,0, 크기 = 실제 용지 mm(PDF 쪽 크기 기준) 입니다.',
         '   ALIGN(정렬) 명령으로 DM_FRAME 층의 도곽 모서리 두 점을 원본 도면의 안쪽 굵은 도곽 모서리에 맞추고 "축척 맞춤 = 예" 를 고르세요.',
         '   (점이 빈 원으로 보이면 캐드에서 FILL 을 켜고(FILLMODE 1) REGEN 하세요.)',
-        eq ? '4. 층(레이어): EQ_MARK 장비 마킹(화살표·지시선·박스·글자), DM_FRAME 도곽(맞춘 뒤 지워도 됨). 기준점은 결함위치도에서 지정한 것을 씁니다(장비 도면이 따로면 그림 크기가 같을 때만).'
+        df ? '4. 층(레이어): ' + df.layer + ' 마킹' + (kind === 'mwall' ? ', MW_LEGEND 범례' : '') + ', DM_FRAME 도곽(맞춘 뒤 지워도 됨).'
+          : eq ? '4. 층(레이어): EQ_MARK 장비 마킹(화살표·지시선·박스·글자), DM_FRAME 도곽(맞춘 뒤 지워도 됨). 기준점은 결함위치도에서 지정한 것을 씁니다(장비 도면이 따로면 그림 크기가 같을 때만).'
           : cov ? '4. 층(레이어): DEF_COVER 덮개(사각형 + X), DM_FRAME 도곽(맞춘 뒤 지워도 됨). 결함 마킹은 결함위치도 DXF 에 있습니다.'
           : '4. 층(레이어): DEF_CRACK 등 결함 범례별, DM_FRAME 도곽(맞춘 뒤 지워도 됨). 덮개는 덮개위치도 DXF 로 따로 나갑니다. 전경 표시는 들어가지 않습니다.',
         '5. 한글 글자는 맑은 고딕(malgun.ttf) 스타일 DM_KOR 입니다.',
@@ -225,5 +231,5 @@
     }).then(function (b) { return { blob: b, name: base + '.zip', mime: 'application/zip', calibrated: cal, uncal: uncal }; });
   }
 
-  DM.dxf = { build: build, floorDxf: floorDxf, equipFloorDxf: equipFloorDxf, transform: transform, uni: uni, aciOf: aciOf };
+  DM.dxf = { tools: { Writer: Writer, transform: transform, mmPerPx: mmPerPx, drawFrame: drawFrame, aciOf: aciOf }, build: build, floorDxf: floorDxf, equipFloorDxf: equipFloorDxf, transform: transform, uni: uni, aciOf: aciOf };
 })(window.DM = window.DM || {});

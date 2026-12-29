@@ -111,6 +111,16 @@
   }
   function marked(codes) { return S.equips.filter(function (e) { return DM.equipShown(e).some(function (c) { return codes.indexOf(c) >= 0; }); }).length; }
 
+  /* 필요 개소 ↔ 찍은 마킹 (2026-12-28 사용자 "너가 만들어야하는 4개"): 조사하기로 한 시험마다 모자란 개수. 수량이 아직 안 나왔으면 null */
+  function lack(x, ready) { return x.on && x.fits && x.sum != null && (ready || x.t.least) ? Math.max(0, x.sum - marked(codesOf(x.t).codes)) : null; }
+  function deformCount() { // 변형 및 기울기 탭에서 찍은 개수. 부동침하는 방향마다 2개소
+    var o = { tilt: 0, sag: 0, settle: { X: 0, Y: 0 } };
+    if (DM.deform) DM.deform.all().forEach(function (r) { if (r.kind === 'settle') o.settle[r.dir === 'Y' ? 'Y' : 'X']++; else o[r.kind]++; });
+    o.settleLack = Math.max(0, 2 - o.settle.X) + Math.max(0, 2 - o.settle.Y);
+    return o;
+  }
+  DM.qty.lack = lack; DM.qty.deformCount = deformCount;
+
   var CAL = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
   var timer = 0;
   function save() { clearTimeout(timer); timer = 0; return S.saveProject(); }
@@ -216,10 +226,14 @@
         q.use = q.use || {}; r.tests.filter(function (x) { return x.fits; }).forEach(function (x) { var t = x.t; q.use[t.k] = on; if (on === (t.on.split(' ').indexOf(q.kind) >= 0)) delete q.use[t.k]; }); draw(); save();
       }));
       if (!b.ready) tBox.appendChild(h('p', { class: 'qty-no' }, many && b.n ? '구조형식마다 연면적을 적으면 수량이 나옵니다.' : '층수나 연면적을 적으면 수량이 나옵니다.'));
+      // 모자란 것 한 줄로 모아 보기
+      var ls = r.tests.map(function (x) { return { x: x, n: lack(x, b.ready) }; }), need = ls.filter(function (o) { return o.n; }), known = ls.some(function (o) { return o.n != null; });
+      if (known) tBox.appendChild(need.length ? h('div', { class: 'qty-lack', role: 'status' }, h('b', null, '아직 모자란 시험 ' + need.length + '가지'),
+        h('span', null, need.map(function (o) { return codesOf(o.x.t).codes[0] + ' ' + o.x.t.n + ' ' + fmt(o.n) + '개소'; }).join(' · '))) : h('div', { class: 'qty-lack ok', role: 'status' }, h('b', null, '고른 시험은 최소 수량을 모두 채웠습니다.')));
       tBox.appendChild(h('table', { class: 'qty-tb' }, h('thead', null, h('tr', null, h('th', { class: 'n' }, '시험'),
         many ? q.forms.map(function (f) { return h('th', { class: 'by' }, form(f.t)[2]); }) : null, h('th', null, '최소 수량'), h('th', null, '찍은 마킹'))),
       h('tbody', null, r.tests.filter(function (x) { return x.fits; }).map(function (x) {
-        var t = x.t, c = codesOf(t), on = x.on;
+        var t = x.t, c = codesOf(t), on = x.on, lk = lack(x, b.ready);
         var tag = t.opt || (q.kind === 'insp' && (t.joint || t.k === 'CL')) ? '선택' : q.kind === 'insp' && (t.k === 'R' || t.k === 'RC') ? '필요할 때' : '';
         var note = on && x.other ? '표본층 수는 진단 기준' : q.kind === 'insp' && t.joint ? '준공 30년이 지난 철골조 등은 필수' : '';
         function cell(n) { return n == null ? '-' : on && (b.ready || t.least) ? fmt(n) : '-'; }
@@ -232,25 +246,27 @@
               h('span', { class: 'sub' }, '표본층마다 ' + t.how + (/×/.test(t.how) ? ' = ' + t.per : '') + (note ? ' · ' + note : '') + ' · ', h('span', { class: 'nb' }, t.pg + '쪽')),
               many && on && b.ready && !t.least ? h('span', { class: 'sub byt' }, q.forms.map(function (f, i) { return x.by[i] == null ? '' : form(f.t)[2] + ' ' + fmt(x.by[i]); }).filter(Boolean).join(' + ')) : null))),
           many ? x.by.map(function (n) { return h('td', { class: 'by' }, cell(n)); }) : null,
-          h('td', { class: 'v' }, cell(x.sum)), h('td', { class: 'm' }, c.has ? marked(c.codes) : '-'));
+          h('td', { class: 'v' }, cell(x.sum)), h('td', { class: 'm' }, c.has || lk != null ? marked(c.codes) : '-', lk ? h('small', { class: 'lk' }, fmt(lk) + '개 부족') : lk === 0 ? h('small', { class: 'lk ok' }, '채움') : null));
       }))));
-      tBox.appendChild(h('p', { class: 'sub' }, '체크를 끄면 그 시험은 빠집니다. 찍은 마킹은 장비위치도에 찍은 마킹 수이고, 흐린 기호는 이 현장의 장비 목록에 없는 시험입니다.'));
+      tBox.appendChild(h('p', { class: 'sub' }, '체크를 끄면 그 시험은 빠집니다. 찍은 마킹은 장비위치도에 찍은 마킹 수입니다. 건물 전체 합으로 견주니 표본층마다 고르게 찍었는지는 따로 확인하세요. 흐린 기호는 이 현장의 장비 목록에 없는 시험입니다.'));
       // 표본층으로 정하지 않는 조사. 사유를 적는 중이면 그대로 둠
       if (!eBox.contains(document.activeElement) || document.activeElement.type !== 'text') drawEtc();
     }
     function drawEtc() {
-      var use = q.use || {}, why = q.why || {}, crack = q.forms.some(function (f) { return f.t !== 's' && f.t !== 'mas'; });
+      var dc = deformCount(), use = q.use || {}, why = q.why || {}, crack = q.forms.some(function (f) { return f.t !== 's' && f.t !== 'mas'; });
       eBox.textContent = '';
       eBox.appendChild(h('h3', null, '표본층과 관계없는 조사'));
       [['tilt', '건물 기울기', '외벽 모서리 전체', '6-56'], ['settle', '부동침하 기울기', '장변·단변 방향 각각 2개소 (4개소)', '6-56']].forEach(function (x) {
-        var on = use[x[0]] !== false;
+        var on = use[x[0]] !== false, st = x[0] === 'settle', lk = st && dc.settleLack;
+        var cnt = st ? '찍은 것 X방향 ' + dc.settle.X + ' · Y방향 ' + dc.settle.Y : '찍은 것 ' + dc.tilt + '개';
         eBox.appendChild(h('div', { class: 'qty-er' + (on ? '' : ' off') }, h('label', null,
           h('input', { type: 'checkbox', checked: on, 'aria-label': x[1] + ' 조사함', onchange: function (e) { q.use = q.use || {}; if (e.target.checked) delete q.use[x[0]]; else q.use[x[0]] = false; drawEtc(); save(); } }),
           h('b', null, x[1]), h('span', { class: 'sub' }, x[2] + ' · ' + x[3] + '쪽')),
+        on ? h('span', { class: 'qty-dc' }, cnt, st ? h('small', { class: 'lk' + (lk ? '' : ' ok') }, lk ? lk + '개소 부족' : '채움') : null) : null,
         on ? null : h('input', { class: 'inp', type: 'text', value: why[x[0]] || '', placeholder: '조사하지 않는 사유', 'aria-label': x[1] + ' 조사하지 않는 사유', oninput: function (e) { q.why = q.why || {}; q.why[x[0]] = e.target.value; soon(); }, onchange: flush })));
       });
       if (use.tilt === false && use.settle === false) eBox.appendChild(h('p', { class: 'qty-no' }, '건물 기울기와 부동침하 기울기 중 하나는 해야 합니다.'));
-      eBox.appendChild(h('div', { class: 'qty-er' }, h('b', null, '부재 변형(처짐)'), h('span', { class: 'sub' }, '현장 상태를 보고 정함 · 6-56쪽')));
+      eBox.appendChild(h('div', { class: 'qty-er' }, h('b', null, '부재 변형(처짐)'), h('span', { class: 'sub' }, '현장 상태를 보고 정함 · 6-56쪽'), h('span', { class: 'qty-dc' }, '찍은 것 ' + dc.sag + '개')));
       if (q.kind === 'diag' && crack) eBox.appendChild(h('div', { class: 'qty-er' }, h('b', null, '균열깊이'), h('span', { class: 'sub' }, '책임기술자가 정함 · 6-43쪽')));
     }
   }

@@ -97,7 +97,7 @@
       ['id', 'photoId', 'floor', 'no'].forEach(function (k) { delete o.raw[k]; });
       if (r.kind === 'sag') {
         var q = r.p.map(function (s) { return num(s.v); });
-        o.memberName = r.name || ''; o.member = r.member || ''; o.dir = r.dir || ''; o.span = r.span || ''; o.minorDamage = !!r.minor;
+        o.memberName = r.name || ''; o.member = r.member || ''; o.dir = r.dir || ''; o.span = r.span || ''; o.minorDamage = !r.sound;
         o.end1 = q[0] == null ? null : q[0]; o.center = q[1] == null ? null : q[1]; o.end2 = q[2] == null ? null : q[2]; o.deflection = c.d; o.interval = num(r.L);
       } else if (r.kind === 'settle') {
         o.member = r.member || ''; o.dir = r.dir || ''; o.span = r.span || ''; o.readings = r.p.map(function (s) { return num(s.v); }).filter(function (v) { return v != null; }); o.delta = c.d; o.spanLength = num(r.l);

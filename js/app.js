@@ -102,7 +102,17 @@
 
     if (DM.cadMouse) { // PC 판만 (www/pc/cadmouse.js, 2026-12-28)
       var cadC = h('input', { type: 'checkbox', checked: DM.cadMouse.on(), onchange: ui.guard(function () { return S.saveSettings({ cadMouse: cadC.checked }).then(function () { DM.cadMouse.sync(); ui.toast(cadC.checked ? 'CAD 방식 마우스를 켰습니다.' : '예전 방식으로 바꿨습니다. (왼쪽 버튼으로 끌면 도면 이동)'); }); }) });
-      box.appendChild(h('section', { class: 'card' }, h('h3', null, '마우스'), h('label', { class: 'dfx-chk' }, cadC, ' CAD 방식 마우스'),
+      box.appendChild(h('section', { class: 'card' }, h('h3', null, '마우스'), 
+        h('div', { class: 'cur-pick', role: 'group', 'aria-label': '포인터 모양' }, [['arrow', '화살표'], ['cross', '십자선 (CAD)']].map(function (o) {
+          var now = DM.cadMouse.cross() ? 'cross' : 'arrow';
+          return h('button', { type: 'button', class: now === o[0] ? 'on' : '', 'aria-pressed': String(now === o[0]), onclick: ui.guard(function (e) {
+            var me = e.currentTarget; return S.saveSettings({ cursor: o[0] }).then(function () { DM.cadMouse.sync(); [].forEach.call(me.parentNode.children, function (b) { b.classList.toggle('on', b === me); b.setAttribute('aria-pressed', String(b === me)); }); ui.toast('포인터를 ' + o[1] + '로 바꿨습니다.'); });
+          }) }, h('i', { class: 'cur-pv ' + o[0] }), h('span', null, o[1]));
+        })),
+        h('p', { class: 'sub' }, '십자선은 도면 위에서만 나옵니다. 버튼과 입력창 위에서는 화살표입니다.'),
+        h('div', { class: 'toolbar' }, h('button', { class: 'btn', onclick: function () { DM.cursorLook.open(); } }, '포인터 꾸미기')),
+        h('p', { class: 'sub' }, '모양·색·크기를 바꾸거나, 가지고 있는 윈도우 커서 파일을 쓸 수 있습니다. 십자선의 색·굵기도 여기서 바꿉니다.'),
+        h('label', { class: 'dfx-chk' }, cadC, ' CAD 방식 마우스'),
         h('p', { class: 'sub' }, '왼쪽 버튼으로 끌면 영역 선택, 휠을 누른 채 끌면 도면 이동, 오른쪽 버튼은 끝내기·다시 하기입니다. 끄면 왼쪽 버튼으로 끌어 도면을 움직입니다. (휠 버튼이 없는 노트북)')));
     }
     // 현장 전용 항목 (지금 연 현장만): 직접 입력에서 [이 현장 목록에 추가] 한 것. 순서 바꾸기·지우기
@@ -218,7 +228,8 @@
     var nav = document.getElementById('nav'); nav.textContent = '';
     // 좁은 화면·큰 글자에서는 '결함/위치도'처럼 앞 두 글자 뒤에서만 줄바꿈 (글자가 서로 붙지 않게)
     DM.tabs.forEach(function (t) {
-      var L = t.label, lab = t.lines ? [t.lines[0], h('br'), t.lines[1]] : L.length > 3 ? [L.slice(0, 2), h('wbr'), L.slice(2)] : [L]; // lines = 두 줄로 보일 이름 (변형 및 / 기울기)
+      var L = t.label, lab = t.lines ? [t.lines[0], h('br')].concat(t.lines[1].split('|').reduce(function (a, x) { return a.concat(a.length ? h('wbr') : [], x); }, [])) : L.length > 3 ? [L.slice(0, 2), h('wbr'), L.slice(2)] : [L]; // lines = 두 줄로 보일 이름 (변형 및 / 기울기), '|' = 좁은 폰에서만 한 번 더 접는 자리
+      if (t.sep) nav.appendChild(h('span', { class: 'nav-sep', 'aria-hidden': 'true' }));
       nav.appendChild(h.apply(null, ['button', { class: 'nav-btn' + (t.id === active ? ' on' : ''), 'aria-label': L, onclick: function () { if (ui.sideOpen()) { ui.lockedTap(); return; } go(t.id); } }, h.apply(null, ['span', { class: 'nav-lb' }].concat(lab))])); // 이름을 span 에 넣어야 좁은 폰에서 두 줄로 접힘 // 입력창이 떠 있으면 탭 이동 막음
     });
     var pr = document.getElementById('hdrProject');
@@ -269,7 +280,7 @@
   window.addEventListener('DOMContentLoaded', function () {
     S.onStatus(paintStatus);
     S.on(function () { renderNav(); if (active !== 'settings') renderActive(); });
-    window.addEventListener('error', function (e) { ui.toast('오류: ' + (e.message || e), 6000); });
+    window.addEventListener('error', function (e) { if (/ResizeObserver loop/.test(e.message || '')) return; /* 화면 돌릴 때 나는 해 없는 알림 (2026-12-28) */ ui.toast('오류: ' + (e.message || e), 6000); });
     window.addEventListener('unhandledrejection', function (e) { ui.toast('오류: ' + DM.describeError(e.reason), 6000); });
     window.addEventListener('beforeunload', function (e) { if (S.unsaved) { e.preventDefault(); e.returnValue = ''; } });
     // 안드로이드 하드웨어/제스처 뒤로가기. 리스너를 등록하면 기본 동작(즉시 종료)이 꺼진다.

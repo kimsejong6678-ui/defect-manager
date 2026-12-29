@@ -97,7 +97,9 @@
     var open = side && !opts.modal && DM.activeTab && /^(plan|eplan|deform|mwall)$/.test(DM.activeTab());
     var back = h('div', { class: 'sheet-back' + (side ? ' side' + (left ? ' left' : '') + (open ? '' : ' modal') : '') }), box = h('div', { class: 'sheet', role: 'dialog', 'aria-label': title }), closed = false, unlayer;
     function close() { if (closed) return; closed = true; unlayer(); back.remove(); }
-    function cancel() { if (closed) return; close(); if (onCancel) onCancel(); }
+    function drop() { if (closed) return; close(); if (onCancel) onCancel(); }
+    // opts.ask(닫기): 고친 게 있으면 묻는 창을 띄우고 true → 바로 닫지 않음 ([닫기]·바깥·뒤로가기·Esc 모두)
+    function cancel() { if (closed || (opts && opts.ask && opts.ask(drop))) return; drop(); }
     unlayer = ui.pushLayer(cancel);
     box.appendChild(h('div', { class: 'sheet-head' }, h('b', null, title), h('button', { class: 'btn ghost', onclick: cancel, 'aria-label': '닫기' }, '닫기')));
     box.appendChild(h('div', { class: 'sheet-body' }, body));

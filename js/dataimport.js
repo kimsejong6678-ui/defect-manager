@@ -82,11 +82,11 @@
     var r = { id: nid('df'), kind: kind, x: pos(pl.x), y: pos(pl.y), memo: str(x.remark), photoId: pics[x.photoFile] || '' }, raw = obj(x.raw);
     if (raw) return DM.deform.norm(Object.assign(raw, { id: r.id, kind: kind, x: r.x, y: r.y, photoId: r.photoId }));
     var ps = arr(x.points).map(function (q) { return { x: pos(q.x), y: pos(q.y), v: str(q.reading) }; });
-    if (ps.length && kind === 'sag') Object.assign(r, { name: str(x.memberName), member: str(x.member), span: str(x.span), dir: x.dir || 'X', L: str(x.interval), minor: !!x.minorDamage, p: ps });
+    if (ps.length && kind === 'sag') Object.assign(r, { name: str(x.memberName), member: str(x.member), span: str(x.span), dir: x.dir || 'X', L: str(x.interval), sound: x.minorDamage === false && x.grade === 'a', p: ps });
     else if (ps.length && kind === 'settle') Object.assign(r, { member: str(x.member), dir: x.dir || 'X', span: str(x.span), l: str(x.spanLength), p: ps });
     else if (kind === 'sag') { // 옛 파일: 점 하나에 X·Y 값
       var side = function (a) { var q = arr(x.directions).filter(function (v) { return v.dir === a; })[0] || {}; return { e1: str(q.end1), c: str(q.center), e2: str(q.end2), L: str(q.interval) }; };
-      Object.assign(r, { member: str(x.member), span: str(x.span), minor: !!x.minorDamage, dx: side('X'), dy: side('Y') });
+      Object.assign(r, { member: str(x.member), span: str(x.span), sound: x.minorDamage === false && x.grade === 'a', dx: side('X'), dy: side('Y') });
     } else if (kind === 'settle') Object.assign(r, { member: str(x.member), dir: x.dir || 'X', span: str(x.span), pts: (x.readings || []).map(str), l: str(x.spanLength) });
     else Object.assign(r, { face: str(x.face), arrow: x.arrow || '←', d: str(x.deformation), H: str(x.height) });
     if (x.grade && DM.deform.calc(r).grade !== x.grade) r.grade = x.grade; // 직접 정한 등급
@@ -115,7 +115,7 @@
       var seen = {}; p.settings.splitByLocation = arr(d.defects).some(function (x) { var k = x.floor + '#' + x.no; if (seen[k]) return true; seen[k] = 1; return false; });
     }
     var list = arr(j.equipList).filter(function (x) { return x.code; }).map(function (x) {
-      return { code: str(x.code), name: str(x.name), desc: str(x.desc), checked: 'checked' in x ? !!x.checked : DM.EQUIP_DEFAULTS.some(function (q) { return q.code === x.code; }) };
+      return { code: str(x.code), name: str(x.name), desc: str(x.desc), checked: 'checked' in x ? !!x.checked : DM.EQUIP_DEFAULTS.some(function (q) { return q.checked && q.code === x.code; }) };
     });
     var conf = DM.equipConf(p); if (list.length) conf.list = list;
     if (hex(j.equipColor)) conf.color = j.equipColor;

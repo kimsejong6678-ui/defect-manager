@@ -270,6 +270,79 @@
     }, function (e) { done(); throw e; });
   }
 
+  /* ---------- 원본 PDF 로 보기 (2026-12-28 사용자 "삼성 노트처럼 PDF 원본을 들고와서 볼 수는 없는거야?") ----------
+     저장된 도면 그림(긴 변 6144px)보다 크게 확대하면, 화면에 보이는 부분만 보관해 둔 원본 PDF 에서 다시 그려 그림 위에 얹는다(v.hd).
+     손을 멈춘 뒤에 그리고, 그리는 동안에는 있던 그림이 그대로 보인다. 원본이 없는 도면(그림 파일·예전 도면)은 지금까지처럼 그림만. */
+  var HD_WAIT = 160, HD_PAD = 0.2, HD_MAX = 9e6, HD_KEEP = 120000; // 멈춘 뒤 기다림 ms · 화면 밖 여유 · 그림 최대 화소 · 안 쓰면 PDF 닫기 ms
+  var hdLast = null; // 마지막으로 원본을 얹은 뷰어
+  var hdDoc = null; // 열어 둔 PDF 하나 { id, p: Promise<doc>, t }
+  function hdOpen(srcId) {
+    if (!hdDoc || hdDoc.id !== srcId) {
+      hdClose();
+      var me = hdDoc = { id: srcId, t: 0, p: DM.photos.blob(srcId).then(function (b) { if (!b) throw new Error('원본 PDF 없음'); return openPdf(b); }) };
+      me.p.catch(function () { if (hdDoc === me) hdDoc = null; });
+    }
+    clearTimeout(hdDoc.t); hdDoc.t = setTimeout(hdClose, HD_KEEP);
+    return hdDoc.p;
+  }
+  function hdClose() { var o = hdDoc; hdDoc = null; if (!o) return; clearTimeout(o.t); o.p.then(closePdf, function () { /* 못 연 것은 닫을 것도 없음 */ }); }
+  // 이 도면 그림의 원본 PDF id (없으면 null)
+  function hdSrc(imgId) {
+    var pl = (S.project && S.project.plans) || {}, id = null;
+    Object.keys(pl).forEach(function (f) { var e = pl[f] || {}; if (e.base === imgId && e.baseSrc) id = e.baseSrc; else if (e.equip === imgId && e.equipSrc) id = e.equipSrc; });
+    return id;
+  }
+  function hdDrop(v) { if (v.hd) { v.hd.remove(); v.hd.width = v.hd.height = 0; v.hd = null; } }
+  function hdStop(v) { clearTimeout(v.hdT); v.hdN = (v.hdN || 0) + 1; if (v.hdTask) { v.hdTask.cancel(); v.hdTask = null; } }
+  function hdView(v) { // 지금 보이는 도면 범위(그림 px)와, 그림 1px 이 화면에서 차지하는 실제 화소 수
+    var r = rectOf(v.el);
+    return { k: v.z * pageZ() * (window.devicePixelRatio || 1), x0: Math.max(0, -v.tx / v.z), y0: Math.max(0, -v.ty / v.z), x1: Math.min(v.W, (r.width - v.tx) / v.z), y1: Math.min(v.H, (r.height - v.ty) / v.z) };
+  }
+  function hdKick(v) { // 확대·이동할 때마다 불림
+    if (v.hdOff || !v.ready) return;
+    var w = hdView(v), b = v.hd && v.hd.__box;
+    if (w.k <= 1.05) { hdStop(v); hdDrop(v); return; } // 저장된 그림으로 충분한 크기
+    if (b && Math.abs(w.k / b.want - 1) < 0.02 && w.x0 >= b.x0 - 0.5 && w.y0 >= b.y0 - 0.5 && w.x1 <= b.x1 + 0.5 && w.y1 <= b.y1 + 0.5) { hdStop(v); return; } // 그려 둔 범위 안
+    hdStop(v); v.hdT = setTimeout(function () { hdDraw(v); }, HD_WAIT);
+  }
+  function hdDraw(v) {
+    var srcId = hdSrc(v.imgId);
+    if (!srcId) { v.hdOff = true; return; }
+    if (!v.el.isConnected) return;
+    var n = v.hdN, w = hdView(v), k = w.k, pw = (w.x1 - w.x0) * HD_PAD, ph = (w.y1 - w.y0) * HD_PAD;
+    if (w.x1 <= w.x0 || w.y1 <= w.y0) return;
+    var x0 = Math.max(0, w.x0 - pw), y0 = Math.max(0, w.y0 - ph), x1 = Math.min(v.W, w.x1 + pw), y1 = Math.min(v.H, w.y1 + ph);
+    var px = (x1 - x0) * (y1 - y0) * k * k; if (px > HD_MAX) k *= Math.sqrt(HD_MAX / px);
+    var f = k / v.z; // 화면 화소에 딱 맞게 시작점을 맞춤 (반 화소 어긋나면 흐려짐)
+    x0 = (Math.floor(x0 * k + v.tx * f) - v.tx * f) / k; y0 = (Math.floor(y0 * k + v.ty * f) - v.ty * f) / k;
+    var c = document.createElement('canvas'); c.width = Math.ceil((x1 - x0) * k); c.height = Math.ceil((y1 - y0) * k);
+    c.className = 'plan-hd'; c.setAttribute('aria-hidden', 'true');
+    c.__box = { x0: Math.max(0, x0), y0: Math.max(0, y0), x1: x1, y1: y1, want: w.k };
+    Promise.all([hdOpen(srcId), v.hdRec || (v.hdRec = DM.db.get('images', v.imgId).then(function (r) { return (r && r.source) || {}; }))]).then(function (a) {
+      return a[0].getPage(a[1].page || 1).then(function (page) {
+        if (n !== v.hdN) return;
+        var v1 = page.getViewport({ scale: 1 }), vt = a[1].vt; // vt: PDF 좌표 → 저장된 그림 px
+        var sc = vt ? Math.hypot(vt[0], vt[1]) / Math.hypot(v1.transform[0], v1.transform[1]) : Math.max(v.W, v.H) / Math.max(v1.width, v1.height);
+        var ctx = c.getContext('2d', { alpha: false }); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+        var task = v.hdTask = page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: sc * k, offsetX: -x0 * k, offsetY: -y0 * k }), background: 'white', intent: 'print' });
+        // 'print' = 화면 갱신을 기다리지 않아 훨씬 빠름(선 7만 8천 개: 8초 → 0.3초). 대신 조각 사이마다 쉬어서 손가락·마우스가 끊기지 않게
+        task.onContinue = function (go) { setTimeout(go, 0); };
+        return task.promise.then(function () {
+          if (v.hdTask === task) v.hdTask = null;
+          if (n !== v.hdN) return;
+          c.style.left = x0 + 'px'; c.style.top = y0 + 'px'; c.style.width = c.width / k + 'px'; c.style.height = c.height / k + 'px';
+          var old = v.hd; v.stage.insertBefore(c, v.marks); v.hd = c;
+          if (hdLast && hdLast !== v && !hdLast.el.isConnected) hdDrop(hdLast); // 다른 탭 도면에 남은 큰 그림은 비움 (폰 메모리)
+          hdLast = v;
+          if (old) { old.remove(); old.width = old.height = 0; }
+        });
+      });
+    }).catch(function (e) {
+      if (n !== v.hdN || (e && e.name === 'RenderingCancelledException') || (hdDoc && hdDoc.id !== srcId)) return; // 멈췄거나 다른 도면 PDF 로 바뀐 것
+      console.warn('원본 PDF 로 그리지 못해 저장된 그림으로 보여 줍니다', e); v.hdOff = true; hdDrop(v);
+    });
+  }
+
   /* ---------- 뷰어 ---------- */
   function planOf(floor) { var p = S.project.plans && S.project.plans[floor]; return p && p.base; }
 
@@ -322,7 +395,7 @@
   }
   // 안내 줄. 모드가 켜져 있으면 노란 띠 + [끄기]
   function modeBand(text, on, off) {
-    return h('div', { class: 'plan-hint' + (on ? ' on' : '') }, on ? h('button', { class: 'btn small band-off', onclick: off }, '■ 끄기') : null, text);
+    return h('div', { class: 'plan-hint' + (on ? ' on' : '') }, on && off ? h('button', { class: 'btn small band-off', onclick: off }, '■ 끄기') : null, text); // off 가 없으면 안내 글만 (끄기 버튼이 다른 곳에 있을 때)
   }
   function renderBody(el) {
     el.textContent = '';
@@ -426,7 +499,7 @@
       },
       focus: applyFocus, bind: bindGestures,
     };
-    var v = { key: key, z: 1, tx: 0, ty: 0, W: 0, H: 0, ready: false, fitted: false, ptrs: {}, gesture: null, onApply: hooks.onApply };
+    var v = { key: key, imgId: imgId, hdOff: /^(data|blob):/.test(imgId), z: 1, tx: 0, ty: 0, W: 0, H: 0, ready: false, fitted: false, ptrs: {}, gesture: null, onApply: hooks.onApply };
     v.img = h('img', { class: 'plan-img', alt: '도면', draggable: 'false' });
     v.marks = h('div', { class: 'plan-marks' });
     v.stage = h('div', { class: 'plan-stage' }, v.img, v.marks);
@@ -510,6 +583,7 @@
     v.stage.style.setProperty('--hitDot', Math.max(v.D * 0.25, (local - v.D * 0.42) / 2) + 'px');
     v.stage.style.setProperty('--hitLocal', local + 'px'); // 화면 HIT_PX 를 마커 안쪽 좌표로 환산한 값
     if (v.onApply) v.onApply(v);
+    hdKick(v);
   }
   // 설정의 글자 크기(화면 전체 CSS zoom)를 바꾸면 터치 좌표·요소 위치는 확대된 화면 px 로 나온다.
   // 도면 계산(tx·ty·z)은 확대 전 px 기준이므로 여기서 한 번 나눠서 맞춘다.

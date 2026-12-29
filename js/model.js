@@ -1,7 +1,7 @@
 /* 데이터 모델: PC v12 결함표(17컬럼)와 1:1 대응. 순수 로직만 있고 DOM/DB 의존 없음. */
 (function (DM) {
   'use strict';
-  DM.VERSION = '18.49.0';
+  DM.VERSION = '18.52.0';
   DM.uid = function (p) { return (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
 
   // PC app.py COLUMNS / COL_WIDTHS 와 동일한 순서·이름
@@ -365,11 +365,22 @@
      장비조사 행 1개 = 장비조사 위치도 마킹 1개(1:1). 마킹 박스 안의 글자는 '약칭+번호'(예: R3, D2, S1)이고
      행 No 는 결함과 같이 행 순서(seq)로만 매긴다. 박스 번호는 18.41.0 부터 약칭마다 따로 센다(DM.equipNo). 기본은 결함과 달리 층별로 다시 시작하지 않고 건물 전체에서 이어진다(설정 equipPerFloor 로 층별 선택 가능)
      (층 순서 = 프로젝트 층 목록 순서). */
-  DM.EQUIP_DEFAULTS = [ // 새 프로젝트의 장비 목록 (18.46.0 사용자 지정: D·S·N·R. 나머지는 [장비 목록]에서 등록). 이미 만든 프로젝트는 저장된 목록 그대로. checked = 새 마킹에 기본으로 넣을 장비
+  DM.EQUIP_DEFAULTS = [ // 새 프로젝트의 장비 목록 (14개, 체크는 D·S·N·R). 이미 만든 프로젝트는 저장된 목록 그대로. checked = 새 마킹에 기본으로 넣을 장비
     { code: 'D', name: '단면 규격', desc: '부재규격조사', checked: true },
     { code: 'S', name: '반발경도', desc: '콘크리트 강도조사 (반발경도법)', checked: true }, // 2026-12-21 사용자 "기존 S는 압축강도에서 반발경도로 바꾸자"
     { code: 'N', name: '탄산화', desc: '탄산화조사', checked: true },
     { code: 'R', name: '철근 배근', desc: '철근배근조사', checked: true },
+    // 아래는 2026-12-28 사용자 "최초설정을 지금 우측 범례 기준으로 바꿔줄 수 있어?" (18.52.0): 목록·순서는 시험 프로젝트 범례 그대로, 체크는 D·S·N·R 만
+    { code: 'TS', name: '강재 강도', desc: '강재 강도', checked: false },
+    { code: 'MT', name: '용접접합부', desc: '용접접합부', checked: false },
+    { code: 'SJ', name: '볼트접합부', desc: '볼트접합부', checked: false },
+    { code: 'RC', name: '철근부식도', desc: '철근부식도', checked: false },
+    { code: 'CL', name: '염화물', desc: '염화물', checked: false },
+    { code: 'CC', name: '코어 채취', desc: '코어 채취', checked: false },
+    { code: 'SC', name: '강재 부식', desc: '강재 부식', checked: false },
+    { code: 'BC', name: '볼트접합부 부식', desc: '볼트접합부 부식', checked: false },
+    { code: 'FC', name: '내화피복', desc: '내화피복', checked: false },
+    { code: 'V', name: '초음파', desc: '초음파', checked: false },
   ];
   DM.EQUIP_MORE = [ // [장비 목록]에서 눌러서 바로 넣는 시험 (2026-12-16 사용자가 정한 약칭)
     ['V', '초음파'] /* 콘크리트 강도 초음파법 (2026-12-21 사용자 "기호는 V로 해줘") */, ['RC', '철근부식도'], ['CL', '염화물'], ['CC', '코어 채취'] /* CC = Concrete Core, 아직 확정 아님 (2026-12-18 사용자, 그 전 임시 AA) */, ['TS', '강재 강도'] /* TS = Tensile Strength (2026-12-18 사용자 "TS로 하고") */, ['MT', '용접접합부'], ['SJ', '볼트접합부'], ['SC', '강재 부식'], ['BC', '볼트접합부 부식'], ['FC', '내화피복'],

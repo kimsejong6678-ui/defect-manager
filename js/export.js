@@ -405,22 +405,25 @@
     var list = sortedDefects(), photos = list.filter(function (d) { return d.newPhotoId; }).length, specials = list.filter(DM.isSpecial).length;
     var floors = {}; list.forEach(function (d) { floors[d.floor] = 1; });
     if (!list.length) { ui.toast('내보낼 결함이 없습니다.'); return; }
-    var mode = 'zip', cache = {}, busy = false, sh;
+    var mode = 'zip', cache = {}, busy = false, sh, HS = S.settings.hwpx || {}; // 한글 파일: 표 제목은 다음에도 그대로 (2026-12-28)
+    var hT = h('input', { class: 'inp', type: 'text', value: HS.title || '<표 2.7.9> 결함 현황표' });
+    function hwpx(prog) { var o = { title: hT.value.trim() }; return S.saveSettings({ hwpx: { title: o.title } }).then(function () { return DM.hwpx.defects(o, prog); }); }
+    var hBox = h('div', { class: 'exp-hwpx' }, h('label', { class: 'fld' }, h('span', null, '표 제목'), hT)); hBox.hidden = true;
     var status = h('p', { class: 'sub exp-status', role: 'status' }, '');
     function opt(val, title, desc) {
       return h('label', { class: 'exp-opt' },
-        h('input', { type: 'radio', name: 'expmode', value: val, checked: mode === val, onchange: function () { mode = val; } }),
+        h('input', { type: 'radio', name: 'expmode', value: val, checked: mode === val, onchange: function () { mode = val; hBox.hidden = mode !== 'hwpx'; } }),
         h('span', null, h('b', null, title), h('span', { class: 'sub' }, desc)));
     }
     var native = !!nativeExport();
     function run(action) {
       if (busy) return; busy = true; setBtns(true);
       var prog = function (t) { status.textContent = t; };
-      var got = cache[mode] ? Promise.resolve(cache[mode]) : DM.exportExcel(mode === 'zip', prog).then(function (o) { cache[mode] = o; return o; });
+      var got = mode === 'hwpx' ? hwpx(prog) : cache[mode] ? Promise.resolve(cache[mode]) : DM.exportExcel(mode === 'zip', prog).then(function (o) { cache[mode] = o; return o; });
       got.then(function (out) {
         if (action === 'share' && !native && !canWebShare(out)) throw new Error('이 기기에서는 공유를 쓸 수 없습니다. [저장]을 눌러 주세요.');
         return (action === 'share' ? shareOut : saveOut)(out, prog).then(function (msg) {
-          status.textContent = (out.missing ? '사진 ' + out.missing + '장을 찾지 못해 빠졌습니다. ' : '') + (msg || '공유 창을 열었습니다.') + ' (' + ui.fmtBytes(out.blob.size) + ')';
+          status.textContent = (out.missing ? '사진 ' + out.missing + '장을 찾지 못해 빠졌습니다. ' : '') + (msg || '공유 창을 열었습니다.') + ' (' + ui.fmtBytes(out.blob.size) + ')' + (out.long && out.long.length ? ' 글이 길어 줄이 높아진 결함: ' + out.long.slice(0, 5).join(', ') + (out.long.length > 5 ? ' 외 ' + (out.long.length - 5) + '건' : '') : '');
         });
       }).catch(function (e) { console.error(e); status.textContent = DM.describeError ? DM.describeError(e) : String(e && e.message || e); })
         .then(function () { busy = false; setBtns(false); });
@@ -435,8 +438,9 @@
       h('p', { class: 'sub' }, '회사 결함표 양식(결함조사_기본틀.xlsm)에 채워 만듭니다. 서식·목록·매크로는 그대로이고, No 는 위치도 번호와 같습니다.'),
       opt('zip', '엑셀 + 사진 (ZIP)', '압축을 풀면 엑셀과 "사진" 폴더(사진번호.jpg)가 나옵니다. 엑셀의 사진 넣기 매크로에서 이 폴더를 고르면 사진첩이 만들어집니다.'),
       opt('xlsm', '엑셀만 (.xlsm)', '사진 없이 결함표만 빠르게 보냅니다.'),
+      opt('hwpx', '결함 현황표 한글 파일 (.hwpx)', '정기안전점검 보고서와 같은 모양의 결함 현황표입니다. 표를 복사해 보고서에 붙여 넣으세요. 사진첩은 [엑셀 + 사진 (ZIP)] 의 엑셀에 있습니다.'), hBox,
       DM.dataExport ? h('p', { class: 'sub' }, '보고서 프로그램용 자료(결함·장비·수량선정 전부 + 사진)는 ', h('button', { type: 'button', class: 'btn small', onclick: function () { sh.close(); DM.dataExport.open(); } }, '데이터 내보내기 (JSON + 사진)')) : null, // 2026-12-21
       status);
-    sh = ui.sheet('엑셀 내보내기', body, [h('button', { class: 'btn', onclick: function () { sh.close(); } }, '닫기'), bShare, bSave]);
+    sh = ui.sheet('결함 내보내기', body, [h('button', { class: 'btn', onclick: function () { sh.close(); } }, '닫기'), bShare, bSave]);
   };
 })(window.DM = window.DM || {});

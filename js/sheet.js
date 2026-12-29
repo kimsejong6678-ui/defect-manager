@@ -33,7 +33,7 @@
       h('button', { class: 'btn primary', onclick: ui.guard(function () { return S.addDefect().then(function (d) { openEditor(d.id); }); }) }, '+ 행 추가'),
       h('button', { class: 'btn', onclick: ui.guard(function () { return S.renumber().then(function () { ui.toast('번호를 재정렬했습니다.'); }); }) }, '번호 재정렬'),
       h('button', { class: 'btn', onclick: ui.guard(openColumnPicker) }, '컬럼 선택'),
-      h('button', { class: 'btn', onclick: ui.guard(DM.openExport) }, '엑셀 내보내기'),
+      h('button', { class: 'btn', onclick: ui.guard(DM.openExport) }, '엑셀·한글 내보내기'),
       DM.extraTools ? DM.extraTools.filter(function (x) { return x.where === 'sheet'; }).map(function (x) { return h('button', { class: 'btn', onclick: ui.guard(x.run) }, x.label); }) : null, // PC 판 전용 버튼 (모바일엔 없음)
       h('button', { class: 'btn ghost', disabled: !S._undo.length, onclick: ui.guard(function () { return S.undo(); }) }, '실행 취소'),
       h('button', { class: 'btn ghost', disabled: !S._redo.length, onclick: ui.guard(function () { return S.redo(); }) }, '다시 실행'));
